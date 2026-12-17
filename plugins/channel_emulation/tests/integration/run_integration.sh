@@ -18,6 +18,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 CONFIG_NAME="${CONFIG_NAME:-rfsim}"
 CONFIG_DIR="$REPO_ROOT/config/common"
 ENV_FILE="$REPO_ROOT/config/$CONFIG_NAME/.env"
+source "$REPO_ROOT/scripts/prb_options.sh"
 
 IPERF_DURATION=15
 IPERF_SERVER="192.168.72.135"
@@ -37,9 +38,6 @@ cd "$CONFIG_DIR"
 
 cleanup() {
     RET=$?
-    echo "Cleaning up..."
-    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
-
     if [ $RET -ne 0 ]; then
         echo "❌ Test FAILED — dumping logs"
         echo "--- oai-gnb (last 80 lines) ---"
@@ -47,6 +45,9 @@ cleanup() {
         echo "--- oai-nr-ue (last 30 lines) ---"
         docker logs oai-nr-ue --tail 30 2>&1 || true
     fi
+
+    echo "Cleaning up..."
+    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -72,7 +73,14 @@ sleep 20
 
 echo "Starting gNB (with channel emulator)..."
 docker compose --env-file "$ENV_FILE" up -d oai-gnb
-sleep 15
+for _ in {1..30}; do
+    GNB_LOGS=$(docker logs oai-gnb 2>&1 || true)
+    if grep -q "Channel Emulator initialized" <<< "$GNB_LOGS" \
+        && grep -q "CIR_FILE: Loaded" <<< "$GNB_LOGS"; then
+        break
+    fi
+    sleep 2
+done
 
 # Verify channel emulator initialized
 if docker logs oai-gnb 2>&1 | grep -q "Channel Emulator initialized"; then
@@ -96,10 +104,16 @@ fi
 
 echo "Starting UE..."
 docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-sleep 20
 
-UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null \
-        | grep -oP 'inet \K[\d.]+' || echo "")
+# Wait up to 60 seconds for UE attachment.
+UE_IP=""
+for _ in {1..30}; do
+    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null \
+            | grep -oP 'inet \K[\d.]+' || true)
+    [[ -n "$UE_IP" ]] && break
+    sleep 2
+done
+
 if [[ -z "$UE_IP" ]]; then
     echo "❌ UE has no IP — did not attach"
     exit 1
@@ -152,13 +166,14 @@ done
 
 echo "Running iperf3 uplink test (${IPERF_DURATION}s)..."
 IPERF_UL=$(docker exec oai-nr-ue \
-    iperf3 -u -t "$IPERF_DURATION" -i 1 -b 5M -B "$UE_IP" -c "$IPERF_SERVER" 2>&1 || true)
+    iperf3 -u -t "$IPERF_DURATION" -i 1 -b 5M -B "$UE_IP" -c "$IPERF_SERVER" 2>&1)
 
 if echo "$IPERF_UL" | grep -q "sender"; then
     SENT=$(echo "$IPERF_UL" | grep "sender" | awk '{print $5, $6}')
     echo "✅ iperf3 uplink sent: $SENT"
 else
-    echo "⚠️  iperf3 uplink reported no data (non-fatal)"
+    echo "❌ iperf3 uplink reported no data"
+    exit 1
 fi
 
 # Final container health check

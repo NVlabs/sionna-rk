@@ -10,9 +10,11 @@ tests:
   unit:
     enabled: true
     command: |
-      pytest cuda_emulator/tests/unit -v
-      pytest file_loader/tests/unit -v
-      pytest zmq_loader/tests/unit -v
+      pytest cuda_emulator/tests/unit -v &&
+      pytest file_loader/tests/unit -v &&
+      pytest zmq_loader/tests/unit -v &&
+      bash tests/test_b200_launch.sh &&
+      bash tests/test_spark_launch.sh
   integration:
     enabled: true
     command: "tests/integration/run_integration.sh"

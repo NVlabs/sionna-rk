@@ -17,6 +17,9 @@ void free_channel_emulator_libs(void);
 int is_channel_emulation_enabled(void);
 
 // global function to fetch CIR data from an abstracted source (ZMQ or file).
-const void *channel_emulator_cir_read_and_apply(void);
+// new_slot: 1 in the receive path, which runs for every slot and moves a
+// file-based scene forward by one slot; 0 in the transmit path, which uses the
+// CIRs of the same slot.
+const void *channel_emulator_cir_read_and_apply(int new_slot);
 
 #endif // __CHANNEL_EMULATOR_H__

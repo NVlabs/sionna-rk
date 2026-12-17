@@ -58,6 +58,9 @@ if [ "$USE_HOST" = true ]; then
     PYTHON_ARGS="$PYTHON_ARGS --host"
 fi
 
+# Use the platform's PRB and CPU pool defaults, as start_system.sh does.
+source "$TUTORIALS_DIR/../scripts/prb_options.sh"
+
 # Run the Python test runner
 cd "$TUTORIALS_DIR"
 export PYTHONPATH="$FRAMEWORK_DIR:$PYTHONPATH"

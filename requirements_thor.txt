@@ -1,4 +1,4 @@
-sionna-no-rt >= 2.0
+sionna-no-rt >= 2.1
 torch
 numpy
 matplotlib
@@ -7,5 +7,7 @@ onnx
 onnxscript
 pytest
 #tensorrt
+nvidia-modelopt[onnx]
 pyzmq
 pyyaml
+mcp>=2

@@ -22,16 +22,14 @@ source "${default_dir}/../../common/build-trt-common.sh"
 # defaults
 plan_file="${default_dir}/../models/nrx_oai.plan"
 onnx_file="${models_dir}/nrx_oai.onnx"
-
-# Fall back to the ONNX model bundled with the plugin when the re-export
-# location under ext/neural_rx is not available (e.g. on host builds where the
-# neural_rx submodule is not checked out).
-if [ ! -f "$onnx_file" ]; then
-    onnx_file="${default_dir}/../models/nrx_oai.onnx"
-fi
+fp16_only=0
 
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --fp16-only)
+            fp16_only=1
+            shift
+            ;;
         --plan)
             plan_file="$2"
             shift 2
@@ -42,7 +40,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 [--plan PATH] [--onnx PATH]"
+            echo "Usage: $0 [--plan PATH] [--onnx PATH] [--fp16-only]"
             echo "  --plan PATH   Output plan file path (default: plugins/neural_receiver/models/nrx_oai.plan)"
             echo "  --onnx PATH   Input ONNX file path (default: ../../../ext/neural_rx/onnx_models/nrx_oai.onnx)"
             exit 1
@@ -54,47 +52,59 @@ done
 plan_file=$(realpath -sm "$plan_file")
 onnx_file=$(realpath -sm "$onnx_file")
 
+if [ ! -f "$onnx_file" ]; then
+    echo "ONNX model not found: $onnx_file"
+    echo "Initialize the ext/neural_rx submodule or pass --onnx PATH."
+    exit 1
+fi
 echo "Using plan file: $plan_file"
 echo "Using ONNX file: $onnx_file"
 
-resolve_trtexec || exit 1
-trt_major=$(trt_major_version) || exit 1
-echo "Detected TensorRT major version: ${trt_major}"
+if [[ $fp16_only == 0 ]]; then
+    # The generated models directory is absent in a fresh checkout.
+    mkdir -p "$(dirname "$plan_file")" || exit 1
+    resolve_trtexec || exit 1
+    trt_major=$(trt_major_version) || exit 1
+    echo "Detected TensorRT major version: ${trt_major}"
+fi
 
-if [ "$trt_major" -ge 11 ]; then
+# The ONNX grid is fixed at export (neural-rx export --n-size-bwp) and must
+# match MAX_BLOCK_LEN in trt_receiver.cpp. 24 PRBs: 288 subcarriers, 432 pilots.
+# The batch dimension carries the blocks of wider allocations, up to
+# MAX_BATCH_SIZE in trt_receiver.cpp.
+block_shapes() {
+    echo "received_real:$1x288x13x1,received_imag:$1x288x13x1,ls_channel_real:$1x432x1x1,ls_channel_imag:$1x432x1x1,active_users:$1x1"
+}
+profile_shapes() {
+    echo "--minShapes=$(block_shapes "$1") --optShapes=$(block_shapes "$2") --maxShapes=$(block_shapes "$3")"
+}
+
+if [[ $fp16_only == 1 || $trt_major -ge 11 ]]; then
     # TensorRT v11+: strongly-typed networks are the default and the precision
     # build flags / IO format overrides were removed, so we first autocast the
     # ONNX to FP16. The FP16 types (and the int32 DMRS inputs) come from the
     # converted model itself.
-    activate_build_venv || exit 1
     fp16_onnx="${onnx_file%.onnx}.fp16.onnx"
 
-    # ModelOpt autocast runs a reference inference to choose per-node precision.
-    # The receiver's five inputs (incl. the int32 DMRS index tensors) need a
-    # correctly shaped, valid sample, so we generate calibration data first.
-    calib_data=$(mktemp --suffix=.npz)
-    trap 'rm -f "${calib_data}"' EXIT
-    python3 "${default_dir}/make_calibration_data.py" "${calib_data}" || exit 1
+    if ! reuse_fp16_onnx "${onnx_file}" "${fp16_onnx}"; then
+        # ModelOpt autocast runs a reference inference to choose per-node precision.
+        # The int32 DMRS index inputs need valid values, so we generate calibration
+        # data first.
+        calib_data=$(mktemp --suffix=.npz)
+        trap 'rm -f "${calib_data}"' EXIT
+        python3 "${default_dir}/make_calibration_data.py" "${calib_data}" || exit 1
 
-    # Keep the nr_preprocessing subgraph in FP32: it round-trips tensor
-    # dimensions through float math, and FP16 loses integer exactness for the
-    # larger dimensions (>2048), which corrupts a dynamic Reshape at build time.
-    autocast_fp16 "${onnx_file}" "${fp16_onnx}" --calibration_data "${calib_data}" --nodes_to_exclude ".*nr_preprocessing.*" || exit 1
+        autocast_fp16 "${onnx_file}" "${fp16_onnx}" --calibration_data "${calib_data}" || exit 1
+    fi
+    if [[ $fp16_only == 1 ]]; then exit 0; fi
 
-    # 24 PRBs
-    "$TRTEXEC" --onnx="${fp16_onnx}" --saveEngine="${plan_file}" --minShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2 --optShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2 --maxShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2
-
-    # 51 PRBs
-    # requires re-export of ONNX model via /ext/neural_rx/scripts/export_onnx.py and modify the number of PRBs in the config file n_size_bwp_eval=51
-    # Note that MAX_BLOCK_LEN is currently hardcoded in the receiver plugin.
-    #"$TRTEXEC" --onnx=${fp16_onnx} --saveEngine=${plan_file} --minShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2 --optShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2 --maxShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2
+    # Static profiles are faster than a dynamic one, so the block counts of the
+    # provided configs get their own: 24 PRBs (1 block), 51 PRBs (3 blocks) and
+    # 106 PRBs (5 blocks). The last, dynamic profile serves all other widths.
+    "$TRTEXEC" --onnx="${fp16_onnx}" --saveEngine="${plan_file}" \
+        --profile=0 $(profile_shapes 1 1 1) --profile=1 $(profile_shapes 3 3 3) \
+        --profile=2 $(profile_shapes 5 5 5) --profile=3 $(profile_shapes 2 5 12)
 else
     # TensorRT v10 and earlier.
-    # 24 PRBs
-    "$TRTEXEC" --fp16 --onnx="${onnx_file}" --saveEngine="${plan_file}" --minShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2 --optShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2 --maxShapes=rx_slot:1x288x13x1x2,h_hat:1x432x1x1x2 --inputIOFormats=fp16:chw,fp16:chw,fp16:chw,int32:chw,int32:chw --outputIOFormats=fp16:chw
-
-    # 51 PRBs
-    # requires re-export of ONNX model via /ext/neural_rx/scripts/export_onnx.py and modify the number of PRBs in the config file n_size_bwp_eval=51
-    # Note that MAX_BLOCK_LEN is currently hardcoded in the receiver plugin.
-    #"$TRTEXEC" --fp16 --onnx="${onnx_file}" --saveEngine="${plan_file}" --minShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2 --optShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2 --maxShapes=rx_slot:1x612x13x1x2,h_hat:1x918x1x1x2 --inputIOFormats=fp16:chw,fp16:chw,fp16:chw,int32:chw,int32:chw --outputIOFormats=fp16:chw
+    "$TRTEXEC" --fp16 --onnx="${onnx_file}" --saveEngine="${plan_file}" $(profile_shapes 1 1 12) --inputIOFormats=fp16:chw,fp16:chw,fp16:chw,fp16:chw,fp16:chw,int32:chw,int32:chw --outputIOFormats=fp16:chw
 fi

@@ -18,13 +18,12 @@ import sys
 # Global variables to keep references alive and handle state
 mac_handlers = []
 mac_callbacks = []
-last_print_time = 0
 
 def signal_handler(sig, frame):
     print("\nCleaning up...")
     for handler in mac_handlers:
         try:
-            ric.rm_mac_sm(handler)
+            ric.rm_report_mac_sm(handler)
         except Exception as e:
             print(f"Error removing handler: {e}")
     print("Cleanup complete")
@@ -32,20 +31,21 @@ def signal_handler(sig, frame):
 
 # Define a callback class to handle MAC statistics
 class MCSMonitorCallback(ric.mac_cb):
-    def __init__(self):
+    def __init__(self, node_id):
         # Initialize the base class if necessary (SWIG usually requires this)
         ric.mac_cb.__init__(self)
+        self.node_id = node_id
+        self.last_print_time = 0
 
     def handle(self, ind):
-        global last_print_time
         current_time = time.time()
 
         # Print every 2 seconds
-        if (current_time - last_print_time) < 2.0:
+        if (current_time - self.last_print_time) < 2.0:
             return
 
-        last_print_time = current_time
-        print(f"\n[{time.strftime('%H:%M:%S')}]", flush=True)
+        self.last_print_time = current_time
+        print(f"\n[{time.strftime('%H:%M:%S')}] Node {self.node_id}", flush=True)
 
         if hasattr(ind, 'ue_stats') and len(ind.ue_stats) > 0:
             for ue in ind.ue_stats:
@@ -68,32 +68,34 @@ def main():
     signal.signal(signal.SIGTERM, signal_handler)
 
     # Initialize RIC
-ric.init()
+    ric.init()
 
-    # Get connected nodes
-nodes = ric.conn_e2_nodes()
-print(f"Connected to {len(nodes)} E2 node(s)")
+    subscribed_nodes = set()
+    waiting_for_nodes = False
+    print("Monitoring... Press Ctrl+C to stop")
 
-    if len(nodes) == 0:
-        print("No E2 nodes found. Waiting...")
-        # Just wait instead of exiting, maybe nodes come up later?
-        # Usually conn_e2_nodes returns what's currently there.
-        # But let's stick to the pattern.
+    while True:
+        nodes = ric.conn_e2_nodes()
+        if not nodes and not waiting_for_nodes:
+            print("No E2 nodes found. Retrying...", flush=True)
+            waiting_for_nodes = True
+        elif nodes:
+            waiting_for_nodes = False
 
-for node in nodes:
-        print(f"Subscribing to node: Global E2 Node ID: {node.id}")
-    cb = MCSMonitorCallback()
-        mac_callbacks.append(cb) # CRITICAL: Keep callback object alive
+        for node in nodes:
+            node_key = str(node.id)
+            if node_key in subscribed_nodes:
+                continue
 
-        # Subscribe to MAC stats
-        # Using Interval_ms_1 as in original code, though we only print every 5s
-    handler = ric.report_mac_sm(node.id, ric.Interval_ms_1, cb)
-    mac_handlers.append(handler)
+            print(f"Subscribing to node: Global E2 Node ID: {node.id}")
+            cb = MCSMonitorCallback(node.id)
+            mac_callbacks.append(cb) # Keep callback object alive
 
-print("Monitoring... Press Ctrl+C to stop")
+            # One report per second is sufficient for a two-second display.
+            handler = ric.report_mac_sm(node.id, ric.Interval_ms_1000, cb)
+            mac_handlers.append(handler)
+            subscribed_nodes.add(node_key)
 
-    # Keep main thread alive
-while True:
         time.sleep(1)
 # [DOC_END]
 

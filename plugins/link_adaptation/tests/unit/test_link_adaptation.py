@@ -85,6 +85,18 @@ class TestInterfaceContract:
         content = (LA_SRC_DIR / "link_adaptation_load.c").read_text()
         assert "load_module_version_shlib" in content
 
+    def test_mcs_hist_olla_rejects_unsupported_tables_before_lookup(self):
+        content = (
+            LA_SRC_DIR / "link_adaptation_mcs_hist_olla.c"
+        ).read_text()
+        function = content[content.index("int link_adaptation_get_mcs_from_bler"):]
+
+        guard = function.index("mcs_table_idx >= NUM_MCS_TABLES_DEFINED")
+        lookup = function.index("snr_at_target_bler[mcs_table_idx]")
+
+        assert guard < lookup
+        assert "return old_mcs;" in function[guard:lookup]
+
     @pytest.mark.parametrize("variant,source", LA_VARIANTS.items())
     def test_variant_exports_required_functions(self, variant, source):
         content = (LA_SRC_DIR / source).read_text()
@@ -164,6 +176,12 @@ class TestDocumentation:
     def test_olla_rst_exists(self):
         assert (self.DOC_DIR / "olla" / "olla.rst").is_file()
 
+    def test_usage_documents_supported_mcs_tables(self):
+        content = (self.DOC_DIR / "usage.rst").read_text()
+
+        assert "MCS tables 1 and 2" in content
+        assert "MCS table 3" in content
+
     @pytest.mark.parametrize("symlink", [
         "oai-la/link_adaptation_extern.h",
         "oai-la/link_adaptation_orig.c",
@@ -199,3 +217,13 @@ class TestMacPlugins:
     def test_mac_plugins_header_includes_extern(self):
         content = (self.MAC_DIR / "mac_plugins.h").read_text()
         assert "link_adaptation_extern.h" in content
+
+
+class TestIntegrationContract:
+    def test_requires_traffic_and_observed_mcs_change(self):
+        content = (
+            PLUGIN_DIR / "tests" / "integration" / "run_integration.sh"
+        ).read_text()
+
+        assert "reported no data (non-fatal)" not in content
+        assert "observed an MCS change" in content

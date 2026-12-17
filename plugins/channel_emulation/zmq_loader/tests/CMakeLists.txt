@@ -21,13 +21,59 @@ execute_process(
   OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
-# Find cJSON library - try pkg-config first, then fetch if not found
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(cjson REQUIRED libcjson)
+# Find native libraries, with source fallbacks for developer test environments.
+find_package(PkgConfig)
+if(PkgConfig_FOUND)
+  pkg_check_modules(cjson QUIET libcjson)
+  pkg_check_modules(zmq QUIET libzmq)
+endif()
 
-# Find ZMQ library
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(zmq REQUIRED libzmq)
+if(cjson_FOUND)
+  set(CJSON_TARGET ${cjson_LIBRARIES})
+  set(CJSON_INCLUDE_DIRS ${cjson_INCLUDE_DIRS})
+else()
+  set(ENABLE_CJSON_TEST OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_AND_STATIC_LIBS OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    cjson
+    GIT_REPOSITORY https://github.com/DaveGamble/cJSON.git
+    GIT_TAG v1.7.18
+  )
+  FetchContent_MakeAvailable(cjson)
+  set(CJSON_TARGET cjson)
+  set(CJSON_INCLUDE_DIRS ${cjson_SOURCE_DIR})
+endif()
+
+if(zmq_FOUND)
+  set(ZMQ_TARGET ${zmq_LIBRARIES})
+  set(ZMQ_INCLUDE_DIRS ${zmq_INCLUDE_DIRS})
+else()
+  set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(WITH_DOCS OFF CACHE BOOL "" FORCE)
+  set(WITH_PERF_TOOL OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(BUILD_STATIC ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    libzmq
+    GIT_REPOSITORY https://github.com/zeromq/libzmq.git
+    GIT_TAG v4.3.5
+  )
+  FetchContent_MakeAvailable(libzmq)
+  set(ZMQ_TARGET libzmq-static)
+  set(ZMQ_INCLUDE_DIRS ${libzmq_SOURCE_DIR}/include)
+endif()
+
+# Compile the production path as C in addition to the C++ Python test module.
+add_library(cir_zmq_c_check OBJECT compile_cir_zmq_as_c.c)
+target_include_directories(cir_zmq_c_check PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../ext/openairinterface5g
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../ext/openairinterface5g/openair1
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../ext/openairinterface5g/common/utils
+    ${CJSON_INCLUDE_DIRS}
+    ${ZMQ_INCLUDE_DIRS}
+)
 
 # Build the Python module
 # Set language to CXX for cir_zmq.c since it contains C++ code when ENABLE_NANOBIND is defined
@@ -39,8 +85,8 @@ nanobind_add_module(cir_zmq_py
 target_compile_definitions(cir_zmq_py PRIVATE ENABLE_NANOBIND)
 target_include_directories(cir_zmq_py PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${cjson_INCLUDE_DIRS}
-    ${zmq_INCLUDE_DIRS}
+    ${CJSON_INCLUDE_DIRS}
+    ${ZMQ_INCLUDE_DIRS}
 )
 
-target_link_libraries(cir_zmq_py PRIVATE ${cjson_LIBRARIES} ${zmq_LIBRARIES})
+target_link_libraries(cir_zmq_py PRIVATE ${CJSON_TARGET} ${ZMQ_TARGET})

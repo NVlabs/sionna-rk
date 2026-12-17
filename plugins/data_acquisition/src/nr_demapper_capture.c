@@ -5,6 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 #include "openair1/PHY/TOOLS/tools_defs.h"
 #include "openair1/PHY/sse_intrin.h"
 #include "nr_demapper_capture.h"
+#include "nr_compute_llr.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -20,9 +21,7 @@ static FILE *f_in;
 static FILE *f_out;
 static pthread_mutex_t capture_lock = PTHREAD_MUTEX_INITIALIZER;
 
-// import default implementations
-void nr_qpsk_llr(int32_t *rxdataF_comp, int16_t  *ulsch_llr, uint32_t nb_re, uint8_t  symbol);
-void nr_16qam_llr(int32_t *rxdataF_comp, c16_t *ul_ch_mag, int16_t *ulsch_llr, uint32_t nb_re, uint8_t symbol);
+// the default implementations (nr_compute_llr.h) are resolved from the softmodem at load time
 
 /* configure which clock source to use, will affect resolution */
 #define TIMESTAMP_CLOCK_SOURCE CLOCK_MONOTONIC
@@ -39,10 +38,12 @@ void fprint_time( FILE* file, struct timespec *ts )
  * Input file format (f_in):
  * time source resolution (sec.nanosec) - only first line
  * timestamp (sec.nanosec)
- * modulation scheme (string: QPSK, QAM16)
+ * modulation scheme (string: QPSK, QAM16, QAM64, QAM256)
  * nb_re (int32)
  * real imag (for QPSK: int16 <space> int16)
- * real imag ch_mag.r ch_mag.i (for QAM16: int16 <space> int16 <space> int16 <space> int16)̦̦̦̦̦̦
+ * real imag ch_mag.r ch_mag.i (for QAM16)
+ * real imag ch_mag.r ch_mag.i ch_magb.r ch_magb.i (for QAM64)
+ * real imag ch_mag.r ch_mag.i ch_magb.r ch_magb.i ch_magc.r ch_magc.i (for QAM256)
  * ... (done nb_re times)
  */
 // END marker-capture-input-format
@@ -52,72 +53,49 @@ void fprint_time( FILE* file, struct timespec *ts )
  * Output file format (f_out):
  * time source resolution (sec.nanosec) - only first line
  * timestamp (sec.nanosec)
- * modulation scheme (string: QPSK, QAM16)
+ * modulation scheme (string: QPSK, QAM16, QAM64, QAM256)
  * nb_re (int32)
- * real imag llr.r llr.i (int16 <space> int16 <space> int16 <space> int16 )
- * --->number of elements in each row depend on the modulation scheme: QPSK: 2 ; QAM16: 4
+ * Qm LLR values per row, where Qm is 2, 4, 6, or 8
  * ... (done nb_re times)
  */
 // END marker-capture-output-format
 
 
-void capture_qpsk(
-            int32_t *rxdataF_comp,
-            int16_t *ulsch_llr,
-            uint32_t nb_re,
-            struct timespec *ts )
+static void capture_modulation(c16_t *rxdataF_comp,
+                               c16_t *ul_ch_mag,
+                               c16_t *ul_ch_magb,
+                               c16_t *ul_ch_magc,
+                               int16_t *ulsch_llr,
+                               uint32_t nb_re,
+                               uint8_t mod_order,
+                               const char *modulation,
+                               struct timespec *ts)
 {
     pthread_mutex_lock( &capture_lock );
 
-    c16_t *rxF = (c16_t *)rxdataF_comp;
+    c16_t *rxF = rxdataF_comp;
+    c16_t *channel_magnitudes[] = {ul_ch_mag, ul_ch_magb, ul_ch_magc};
+    const int num_channel_magnitudes = mod_order / 2 - 1;
 
     fprint_time( f_in, ts );
-    fprintf( f_in, "QPSK\n" );
+    fprintf( f_in, "%s\n", modulation );
     fprintf( f_in, "%d\n", nb_re );
-    for(int i = 0; i < nb_re; i++ )
-      fprintf( f_in, "%hd %hd\n", rxF[i].r, rxF[i].i );
+    for(int i = 0; i < nb_re; i++ ) {
+      fprintf( f_in, "%hd %hd", rxF[i].r, rxF[i].i );
+      for(int mag = 0; mag < num_channel_magnitudes; mag++ )
+        fprintf( f_in, " %hd %hd", channel_magnitudes[mag][i].r, channel_magnitudes[mag][i].i );
+      fputc( '\n', f_in );
+    }
     fflush( f_in );
 
     fprint_time( f_out, ts );
-    fprintf( f_out, "QPSK\n" );
+    fprintf( f_out, "%s\n", modulation );
     fprintf( f_out, "%d\n", nb_re );
-    for(int i = 0; i < nb_re; i++ )
-      fprintf( f_out, "%hd %hd\n", ulsch_llr[2*i+0], ulsch_llr[2*i+1] );
-    fflush( f_out );
-
-    pthread_mutex_unlock( &capture_lock );
-}
-
-/*
- * from the reference implementation of test_llr.cpp
- * in: rxdataF_comp[nb_re] , each element is a complex number with .r and .i components. Each component is int16_t
- * in: ul_ch_mag[nb_re] , casted then to int16_t it becomes an array of [2*nb_re]. first component is the mag_real, second is mag_imag. both in int16_t
- * out: ulsch_llr[4*nb_re]. each group of 4 are: .r, .i , saturating_sub(mag_real, std::abs(.r) , saturating_sub(mag_imag, std::abs(.i)
- */
-
-void capture_qam16(
-            int32_t *rxdataF_comp,
-            c16_t *ul_ch_mag,
-            int16_t *ulsch_llr,
-            uint32_t nb_re,
-            struct timespec *ts )
-{
-    pthread_mutex_lock( &capture_lock );
-
-    c16_t *rxF = (c16_t *)rxdataF_comp;
-
-    fprint_time( f_in, ts );
-    fprintf( f_in, "QAM16\n" );
-    fprintf( f_in, "%d\n", nb_re );
-    for(int i = 0; i < nb_re; i++ )
-      fprintf( f_in, "%hd %hd %hd %hd\n", rxF[i].r, rxF[i].i, ul_ch_mag[i].r, ul_ch_mag[i].i );
-    fflush( f_in );
-
-    fprint_time( f_out, ts );
-    fprintf( f_out, "QAM16\n" );
-    fprintf( f_out, "%d\n", nb_re );
-    for(int i = 0; i < nb_re; i++ )
-      fprintf( f_out, "%hd %hd %hd %hd\n", ulsch_llr[4*i+0], ulsch_llr[4*i+1], ulsch_llr[4*i+2], ulsch_llr[4*i+3] );
+    for(int i = 0; i < nb_re; i++ ) {
+      for(int bit = 0; bit < mod_order; bit++ )
+        fprintf( f_out, bit == 0 ? "%hd" : " %hd", ulsch_llr[mod_order*i+bit] );
+      fputc( '\n', f_out );
+    }
     fflush( f_out );
 
     pthread_mutex_unlock( &capture_lock );
@@ -161,7 +139,7 @@ int32_t demapper_shutdown( void )
 // END marker-capture-shutdown
 
 // START marker-capture-compute-llr
-int demapper_compute_llr(int32_t *rxdataF_comp,
+int demapper_compute_llr(c16_t *rxdataF_comp,
                          c16_t *ul_ch_mag,
                          c16_t *ul_ch_magb,
                          c16_t *ul_ch_magc,
@@ -171,48 +149,53 @@ int demapper_compute_llr(int32_t *rxdataF_comp,
                          uint8_t  mod_order) {
   struct timespec ts;
   clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts );
+  const char *modulation = NULL;
 
   switch(mod_order){
     case 2:
       nr_qpsk_llr(rxdataF_comp,
-                        ulsch_llr,
-                        nb_re,
-                        symbol);
-      capture_qpsk(rxdataF_comp, ulsch_llr, nb_re , &ts);
+                  ulsch_llr,
+                  nb_re);
+      modulation = "QPSK";
       break;
     case 4:
       nr_16qam_llr(rxdataF_comp,
-                         ul_ch_mag,
-                         ulsch_llr,
-                         nb_re,
-                         symbol);
-      capture_qam16(rxdataF_comp, ul_ch_mag, ulsch_llr, nb_re, &ts);
+                   ul_ch_mag,
+                   ulsch_llr,
+                   nb_re);
+      modulation = "QAM16";
       break;
 
-#if 0 // disabled
     case 6:
-    nr_64qam_llr(rxdataF_comp,
-                       ul_ch_mag,
-                       ul_ch_magb,
-                       ulsch_llr,
-                       nb_re,
-                       symbol);
+      nr_64qam_llr(rxdataF_comp,
+                   ul_ch_mag,
+                   ul_ch_magb,
+                   ulsch_llr,
+                   nb_re);
+      modulation = "QAM64";
       break;
     case 8:
-    nr_256qam_llr(rxdataF_comp,
-                        ul_ch_mag,
-                        ul_ch_magb,
-                        ul_ch_magc,
-                        ulsch_llr,
-                        nb_re,
-                        symbol);
+      nr_256qam_llr(rxdataF_comp,
+                    ul_ch_mag,
+                    ul_ch_magb,
+                    ul_ch_magc,
+                    ulsch_llr,
+                    nb_re);
+      modulation = "QAM256";
       break;
-#endif
 
     default:
-      AssertFatal(1==0,"capture_demapper_compute_llr: invalid/unhandled Qm value, symbol = %d, Qm = %d\n",symbol, mod_order);
-      return 0; // unhandled
+      return 0; // not captured, the default OAI demapper computes the LLRs
   }
+  capture_modulation(rxdataF_comp,
+                     ul_ch_mag,
+                     ul_ch_magb,
+                     ul_ch_magc,
+                     ulsch_llr,
+                     nb_re,
+                     mod_order,
+                     modulation,
+                     &ts);
   return 1; // handled
 }
 // END marker-capture-compute-llr

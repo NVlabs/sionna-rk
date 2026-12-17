@@ -46,7 +46,7 @@ SPDX-License-Identifier: Apache-2.0
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
-#include <cjson/cJSON.h>
+#include <cJSON.h>
 #include "cir_zmq.h"
 
 /* ------------------------------------------------------------------ */
@@ -62,9 +62,9 @@ static float frequency = 0.0f;
 
 static int custom_receiver_enabled = 0;
 
-// ZMQ socket, context, and buffer (volatile so ZMQ thread sees close from main)
+// ZMQ socket, context, and buffer
 static void *zmq_context = NULL;
-static void * volatile rep_socket = NULL;
+static void *rep_socket = NULL;
 // Buffer must hold full CIR JSON: norms (S) + taps (S*2*T) + tap_indices (S*T) numbers.
 // For 256 taps, 14 symbols: ~(14 + 14*2*256 + 14*256) * ~12 chars ≈ 110 KB. Use 128 KB.
 static char msg_buffer[128 * 1024];
@@ -73,7 +73,10 @@ static const size_t msg_buffer_size = sizeof(msg_buffer);
 // Thread that runs cir_zmq_run() to accept ZMQ requests
 static pthread_t zmq_thread;
 static int zmq_thread_created = 0;
-static volatile int zmq_thread_idle_in_recv = 0;  // 1 when blocked in zmq_recv
+static int zmq_stop_requested = 0;
+static int active_receivers = 0;
+static pthread_mutex_t lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lifecycle_cond = PTHREAD_COND_INITIALIZER;
 
 // CIR internal flat arrays (protected by mutex)
 // sigma defaults are set in cir_zmq_init(); see there.
@@ -98,6 +101,13 @@ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                           */
 /* ------------------------------------------------------------------ */
+
+static void finish_receive(void) {
+    pthread_mutex_lock(&lifecycle_mutex);
+    active_receivers--;
+    pthread_cond_broadcast(&lifecycle_cond);
+    pthread_mutex_unlock(&lifecycle_mutex);
+}
 
 // Helper function to send error response
 static void send_error_response(const char *error_msg, const char *details) {
@@ -202,45 +212,69 @@ static int handle_cir_message(cJSON *json) {
         return -1;
     }
 
-    // Parse all values under mutex
-    pthread_mutex_lock(&mutex);
-    sigma_scaling_val = (float)sigma_scaling_data->valuedouble;
-    sigma_max_val = (float)sigma_max_data->valuedouble;
+    // Parse into temporary arrays without blocking the real-time reader.
+    float *new_norms = (float *)malloc(norms_len * sizeof(float));
+    float *new_taps = (float *)malloc(taps_len * sizeof(float));
+    uint16_t *new_tap_indices = (uint16_t *)malloc(tap_indices_len * sizeof(uint16_t));
+    if (!new_norms || !new_taps || !new_tap_indices) {
+        free(new_norms);
+        free(new_taps);
+        free(new_tap_indices);
+        send_error_response("CIR allocation failed", NULL);
+        return -1;
+    }
 
     for (int i = 0; i < recv_norms_len; i++) {
         cJSON *item = cJSON_GetArrayItem(norms_data, i);
         if (!cJSON_IsNumber(item)) {
-            pthread_mutex_unlock(&mutex);
+            free(new_norms);
+            free(new_taps);
+            free(new_tap_indices);
             char details[256];
             snprintf(details, sizeof(details), "Invalid norm value at index %d", i);
             send_error_response("Invalid norm value", details);
             return -1;
         }
-        norms_array[i] = (float)item->valuedouble;
+        new_norms[i] = (float)item->valuedouble;
     }
     for (int i = 0; i < recv_taps_len; i++) {
         cJSON *item = cJSON_GetArrayItem(taps_data, i);
         if (!cJSON_IsNumber(item)) {
-            pthread_mutex_unlock(&mutex);
+            free(new_norms);
+            free(new_taps);
+            free(new_tap_indices);
             char details[256];
             snprintf(details, sizeof(details), "Invalid tap value at index %d", i);
             send_error_response("Invalid tap value", details);
             return -1;
         }
-        taps_array[i] = (float)item->valuedouble;
+        new_taps[i] = (float)item->valuedouble;
     }
     for (int i = 0; i < recv_indices_len; i++) {
         cJSON *item = cJSON_GetArrayItem(tap_indices_data, i);
         if (!cJSON_IsNumber(item)) {
-            pthread_mutex_unlock(&mutex);
+            free(new_norms);
+            free(new_taps);
+            free(new_tap_indices);
             char details[256];
             snprintf(details, sizeof(details), "Invalid tap index value at index %d", i);
             send_error_response("Invalid tap index value", details);
             return -1;
         }
-        tap_indices_array[i] = (uint16_t)item->valuedouble;
+        new_tap_indices[i] = (uint16_t)item->valuedouble;
     }
+
+    // Commit one complete update atomically from the reader's perspective.
+    pthread_mutex_lock(&mutex);
+    sigma_scaling_val = (float)sigma_scaling_data->valuedouble;
+    sigma_max_val = (float)sigma_max_data->valuedouble;
+    memcpy(norms_array, new_norms, norms_len * sizeof(float));
+    memcpy(taps_array, new_taps, taps_len * sizeof(float));
+    memcpy(tap_indices_array, new_tap_indices, tap_indices_len * sizeof(uint16_t));
     pthread_mutex_unlock(&mutex);
+    free(new_norms);
+    free(new_taps);
+    free(new_tap_indices);
 
     // Send acknowledgment
     cJSON *response = cJSON_CreateObject();
@@ -309,6 +343,14 @@ int32_t cir_zmq_init(int num_taps_param,
                      int fft_size_param,
                      float subcarrier_spacing_param,
                      float frequency_param) {
+    if (num_taps_param <= 0 || num_ofdm_symbols_per_slot <= 0 || fft_size_param <= 0) {
+        fprintf(stderr, "CIR ZMQ dimensions must be positive\n");
+        return -1;
+    }
+    if (zmq_context || rep_socket) {
+        cir_zmq_shutdown();
+    }
+    __atomic_store_n(&zmq_stop_requested, 0, __ATOMIC_RELEASE);
 
     // Store configuration parameters
     num_taps = num_taps_param;
@@ -329,6 +371,7 @@ int32_t cir_zmq_init(int num_taps_param,
         rep_socket = zmq_socket(zmq_context, ZMQ_REP);
         if (!rep_socket) {
             fprintf(stderr, "Failed to create ZMQ REP socket\n");
+            cir_zmq_shutdown();
             return -1;
         }
         if (zmq_bind(rep_socket, "tcp://*:5555") != 0) {
@@ -336,6 +379,7 @@ int32_t cir_zmq_init(int num_taps_param,
                     zmq_strerror(errno));
             zmq_close(rep_socket);
             rep_socket = NULL;
+            cir_zmq_shutdown();
             return -1;
         }
     }
@@ -363,16 +407,19 @@ int32_t cir_zmq_init(int num_taps_param,
     norms_array = (float *)calloc(norms_len, sizeof(float));
     if (!norms_array) {
         fprintf(stderr, "Failed to allocate norms_array\n");
+        cir_zmq_shutdown();
         return -1;
     }
     taps_array = (float *)calloc(taps_len, sizeof(float));
     if (!taps_array) {
         fprintf(stderr, "Failed to allocate taps_array\n");
+        cir_zmq_shutdown();
         return -1;
     }
     tap_indices_array = (uint16_t *)calloc(tap_indices_len, sizeof(uint16_t));
     if (!tap_indices_array) {
         fprintf(stderr, "Failed to allocate tap_indices_array\n");
+        cir_zmq_shutdown();
         return -1;
     }
 
@@ -380,14 +427,13 @@ int32_t cir_zmq_init(int num_taps_param,
     packed_cir_out = (uint8_t *)calloc(1, packed_total_bytes);
     if (!packed_cir_out) {
         fprintf(stderr, "Failed to allocate packed_cir_out\n");
+        cir_zmq_shutdown();
         return -1;
     }
 
-    // Initialise sigma defaults to an identity/pass-through channel
-    // (consistent with norms=1.0 and first-tap I=1.0) until the first
-    // CIR message arrives and overrides these.
-    sigma_scaling_val = 1.0f;
-    sigma_max_val = 1.0f;
+    // Disable additive noise for the initial pass-through channel.
+    sigma_scaling_val = 0.0f;
+    sigma_max_val = 0.0f;
 
     // Initialise per-symbol defaults
     for (int s = 0; s < num_symbols; s++) {
@@ -410,6 +456,7 @@ int32_t cir_zmq_init(int num_taps_param,
      * In Python/nanobind build: unit tests drive the server by calling receive() in a thread. */
     if (pthread_create(&zmq_thread, NULL, cir_zmq_run, NULL) != 0) {
         fprintf(stderr, "Failed to create ZMQ receive thread\n");
+        cir_zmq_shutdown();
         return -1;
     }
     zmq_thread_created = 1;
@@ -421,19 +468,22 @@ int32_t cir_zmq_init(int num_taps_param,
 int32_t cir_zmq_init_thread(void) { return 0; }
 
 int32_t cir_zmq_shutdown(void) {
+    __atomic_store_n(&zmq_stop_requested, 1, __ATOMIC_RELEASE);
+    if (zmq_context != NULL) {
+        zmq_ctx_shutdown(zmq_context);
+    }
+
+    pthread_mutex_lock(&lifecycle_mutex);
+    while (active_receivers > 0) {
+        pthread_cond_wait(&lifecycle_cond, &lifecycle_mutex);
+    }
+    pthread_mutex_unlock(&lifecycle_mutex);
+
 #ifndef ENABLE_NANOBIND
-    /* OAI build: wait for ZMQ thread idle, close socket, join thread */
+    /* OAI build: receive was interrupted above; wait for the loop to exit. */
     if (zmq_thread_created) {
-        zmq_thread_created = 0;
-        for (int i = 0; i < 20 && !zmq_thread_idle_in_recv; i++) {
-            struct timespec ts = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 }; /* 50 ms */
-            nanosleep(&ts, NULL);
-        }
-        if (rep_socket != NULL) {
-            zmq_close(rep_socket);
-            rep_socket = NULL;
-        }
         pthread_join(zmq_thread, NULL);
+        zmq_thread_created = 0;
     }
 #endif
     if (rep_socket != NULL) {
@@ -444,6 +494,7 @@ int32_t cir_zmq_shutdown(void) {
         zmq_ctx_term(zmq_context);
         zmq_context = NULL;
     }
+    pthread_mutex_lock(&mutex);
     free(norms_array);       norms_array = NULL;
     free(taps_array);        taps_array = NULL;
     free(tap_indices_array); tap_indices_array = NULL;
@@ -453,17 +504,24 @@ int32_t cir_zmq_shutdown(void) {
     tap_indices_len = 0;
     cir_entry_size_bytes = 0;
     packed_total_bytes = 0;
+    pthread_mutex_unlock(&mutex);
     return 0;
 }
 
 int cir_zmq_receive(void) {
-    if (!rep_socket) return 1;
+    pthread_mutex_lock(&lifecycle_mutex);
+    if (!rep_socket || __atomic_load_n(&zmq_stop_requested, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_unlock(&lifecycle_mutex);
+        return 1;
+    }
+    void *socket = rep_socket;
+    active_receivers++;
+    pthread_mutex_unlock(&lifecycle_mutex);
 
-    zmq_thread_idle_in_recv = 1;
     const int recv_limit = (int)(msg_buffer_size - 1);
-    int nbytes = zmq_recv(rep_socket, msg_buffer, (size_t)recv_limit, 0);
-    zmq_thread_idle_in_recv = 0;
+    int nbytes = zmq_recv(socket, msg_buffer, (size_t)recv_limit, 0);
     if (nbytes < 0) {
+        finish_receive();
         return 1;
     }
 
@@ -471,6 +529,7 @@ int cir_zmq_receive(void) {
     if (nbytes == recv_limit) {
         send_error_response("Message too long (truncated)",
             "CIR JSON exceeds receive buffer. Reduce num_taps or rebuild with larger buffer.");
+        finish_receive();
         return 0;
     }
 
@@ -479,14 +538,17 @@ int cir_zmq_receive(void) {
 
     // Handle the JSON message (this will send the appropriate response)
     handle_json_message(msg_buffer, (size_t)nbytes);
+    finish_receive();
 
     return 0;
 }
 
 const void* cir_zmq_read(void) {
-    if (!packed_cir_out) return NULL;
-
     pthread_mutex_lock(&mutex);
+    if (!packed_cir_out) {
+        pthread_mutex_unlock(&mutex);
+        return NULL;
+    }
 
     // Pack internal arrays into the per-symbol binary layout
     for (int s = 0; s < num_symbols; s++) {
@@ -514,9 +576,7 @@ const void* cir_zmq_read(void) {
 
 void* cir_zmq_run(void *arg) {
     (void)arg;
-    for (;;) {
-        void *sock = rep_socket;  /* read once per iteration so we see main's NULL */
-        if (sock == NULL) break;
+    while (!__atomic_load_n(&zmq_stop_requested, __ATOMIC_ACQUIRE)) {
         cir_zmq_receive();
     }
     return NULL;

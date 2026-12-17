@@ -4,11 +4,11 @@
 #
 
 name: ric_xapps
-description: RAN Intelligent Controller xApps for network optimization
+description: RAN Intelligent Controller xApps for network monitoring
 
 tests:
   unit:
-    enabled: false # there are no unit tests for this tutorial
+    enabled: true
     command: pytest tests/unit -v
   integration:
     enabled: true

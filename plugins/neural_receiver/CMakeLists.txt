@@ -1,7 +1,3 @@
-# Support multiple CUDA architectures: Orin (sm_87), Thor (sm_110), DGX Spark (sm_121)
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(CMAKE_CUDA_ARCHITECTURES "87;110;121")
-endif()
 if (ENABLE_DGX_OPTIMIZATIONS)
     add_compile_definitions(ENABLE_DGX_OPTIMIZATIONS)
 endif ()
@@ -20,29 +16,24 @@ if (NOT TensorRT_INCLUDE_DIR OR NOT TensorRT_LIBRARY OR NOT TensorRT_ONNX_LIBRAR
   message(FATAL_ERROR "TensorRT installation missing ${TensorRT_INCLUDE_DIR} ${TensorRT_LIBRARY} ${TensorRT_ONNX_LIBRARY}")
 endif ()
 
-add_library(receiver_trt MODULE
+add_library(receiver_neural_rx MODULE
   src/runtime/data_processing.cu
   src/runtime/trt_receiver.cpp
   src/nr_receiver_trt.c
 )
-if (ENABLE_DGX_OPTIMIZATIONS)
-  set_target_properties(receiver_trt PROPERTIES CUDA_ARCHITECTURES "120")
-else ()
-  set_target_properties(receiver_trt PROPERTIES CUDA_ARCHITECTURES "87")
-endif ()
-set_target_properties(receiver_trt PROPERTIES
+set_target_properties(receiver_neural_rx PROPERTIES
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON
     POSITION_INDEPENDENT_CODE ON
 )
-target_include_directories(receiver_trt PRIVATE ${TensorRT_INCLUDE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
-target_compile_options(receiver_trt PRIVATE -ftls-model=global-dynamic -Wno-deprecated-declarations -Wno-error=unused-variable -Wno-error=unused-function -Wno-error=unused-result)
-target_link_options(receiver_trt PRIVATE -ftls-model=global-dynamic)
-target_link_libraries(receiver_trt PRIVATE ${TensorRT_LIBRARY} CUDA::cudart pthread)
+target_include_directories(receiver_neural_rx PRIVATE ${TensorRT_INCLUDE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
+target_compile_options(receiver_neural_rx PRIVATE -ftls-model=global-dynamic -Wno-deprecated-declarations -Wno-error=unused-variable -Wno-error=unused-function -Wno-error=unused-result)
+target_link_options(receiver_neural_rx PRIVATE -ftls-model=global-dynamic)
+target_link_libraries(receiver_neural_rx PRIVATE ${TensorRT_LIBRARY} CUDA::cudart pthread)
 
-add_dependencies(nr-uesoftmodem receiver_trt)
-add_dependencies(nr-softmodem receiver_trt)
-add_dependencies(receiver_trt generate_T)
+add_dependencies(nr-uesoftmodem receiver_neural_rx)
+add_dependencies(nr-softmodem receiver_neural_rx)
+add_dependencies(receiver_neural_rx generate_T)
 
 # capture
 set(PHY_RECEIVER_CAPTURE_SRC

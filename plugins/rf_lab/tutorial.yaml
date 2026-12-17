@@ -1,0 +1,19 @@
+#
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+
+name: rf_lab
+description: Agentic RF Lab - hardware-in-the-loop algorithm discovery
+
+tests:
+  unit:
+    enabled: true
+    command: pytest tests/unit -v
+  integration:
+    enabled: true
+    command: ./tests/integration/run_integration.sh
+
+build:
+  enabled: false
+  command: ""

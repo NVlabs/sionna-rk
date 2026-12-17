@@ -8,8 +8,8 @@
 TensorRT v11 builds strongly-typed engines, so the FP16 precision must come from
 the ONNX model itself. We obtain the FP16 ONNX with ``modelopt.onnx.autocast``,
 which runs a reference inference to decide per-node precision. The neural
-receiver has five inputs with shape and value constraints (the DMRS index
-tensors drive Gather/Reshape ops), so random inputs make the reference run fail.
+receiver's DMRS index inputs drive Gather ops and need valid values, so random
+inputs make the reference run fail.
 This script writes a small, correctly shaped and valid calibration sample.
 
 Shapes/values mirror the 24-PRB configuration used by ``build-trt-plans.sh`` and
@@ -39,18 +39,21 @@ def main() -> None:
 
     rng = np.random.default_rng(args.seed)
 
-    # Well-conditioned random data: keep h_hat away from zero so the receiver's
-    # div_no_nan operations stay finite during the reference run.
-    rx_slot = (rng.standard_normal((1, NUM_SUBCARRIERS, NUM_OFDM_SYMBOLS, NUM_RX_ANT, 2)) * 0.3).astype(np.float32)
-    h_hat = (rng.standard_normal((1, NUM_PILOTS, NUM_TX, NUM_RX_ANT, 2)) * 0.3 + 1.0).astype(np.float32)
+    # Well-conditioned random data with LS channel estimates away from zero.
+    def sample(shape, offset=0.0):
+        return (rng.standard_normal(shape) * 0.3 + offset).astype(np.float32)
 
+    received_shape = (1, NUM_SUBCARRIERS, NUM_OFDM_SYMBOLS, NUM_RX_ANT)
+    ls_shape = (1, NUM_PILOTS, NUM_TX, NUM_RX_ANT)
     np.savez(
         args.output,
-        rx_slot=rx_slot,
-        h_hat=h_hat,
-        active_dmrs_ports=np.ones((1, NUM_TX), dtype=np.float32),
-        dmrs_ofdm_pos=np.array(DMRS_OFDM_POS, dtype=np.int32),
-        dmrs_subcarrier_pos=np.array(DMRS_SUBCARRIER_POS, dtype=np.int32),
+        received_real=sample(received_shape),
+        received_imag=sample(received_shape),
+        ls_channel_real=sample(ls_shape, 1.0),
+        ls_channel_imag=sample(ls_shape),
+        active_users=np.ones((1, NUM_TX), dtype=np.float32),
+        dmrs_ofdm_indices=np.array(DMRS_OFDM_POS, dtype=np.int32),
+        dmrs_subcarrier_indices=np.array(DMRS_SUBCARRIER_POS, dtype=np.int32),
     )
     print(f"Wrote receiver calibration data to {args.output}")
 

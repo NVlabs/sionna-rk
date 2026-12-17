@@ -34,10 +34,19 @@ if(NOT cjson_FOUND)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(cjson)
     set(CJSON_TARGET cjson)
+    set(CJSON_INCLUDE_DIRS ${cjson_SOURCE_DIR})
 else()
     message(STATUS "Found cJSON via pkg-config")
     set(CJSON_TARGET ${cjson_LIBRARIES})
+    set(CJSON_INCLUDE_DIRS ${cjson_INCLUDE_DIRS})
 endif()
+
+# Compile the production path as C in addition to the C++ Python test module.
+add_library(cir_file_c_check OBJECT compile_cir_file_as_c.c)
+target_include_directories(cir_file_c_check PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CJSON_INCLUDE_DIRS}
+)
 
 # Build the Python module
 # Set language to CXX for cir_file.c since it contains C++ code when ENABLE_NANOBIND is defined
@@ -49,12 +58,8 @@ nanobind_add_module(cir_file_py
 target_compile_definitions(cir_file_py PRIVATE ENABLE_NANOBIND)
 target_include_directories(cir_file_py PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
-    ${cjson_INCLUDE_DIRS}
+    ${CJSON_INCLUDE_DIRS}
 )
 
-if(cjson_FOUND)
-    target_link_libraries(cir_file_py PRIVATE ${cjson_LIBRARIES})
-else()
-    target_link_libraries(cir_file_py PRIVATE cjson)
-endif()
+target_link_libraries(cir_file_py PRIVATE ${CJSON_TARGET})
 

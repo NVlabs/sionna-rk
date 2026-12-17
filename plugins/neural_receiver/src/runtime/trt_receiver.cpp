@@ -46,11 +46,10 @@ std::vector<char> readModelFromFile(char const* filepath) {
 static IRuntime* runtime = nullptr;
 static ICudaEngine* engine = nullptr;
 
-static uint32_t const MAX_BATCH_SIZE = 1;
-//static uint32_t const OPT_BLOCK_LEN = 96;
+static uint32_t const MAX_BATCH_SIZE = 12; // 273 PRB in blocks of 24 PRB
 static uint32_t const MAX_BLOCK_LEN = 288;
-static uint32_t const OPT_BLOCK_LEN = MAX_BLOCK_LEN;
 static uint32_t const MAX_BITS_PER_SYMBOL = 4;
+static uint32_t max_batch_size = 1; // limited by the engine's optimization profile
 
 #define FORCE_HOST_COPY
 #ifdef ENABLE_DGX_OPTIMIZATIONS
@@ -69,8 +68,9 @@ struct GraphWithNodes {
 struct TRTContext {
     cudaStream_t default_stream = 0;
     IExecutionContext* trt = nullptr;
-    GraphWithNodes graph_opt, graph_max;
-    cudaGraphExec_t record_opt = nullptr, record_max = nullptr;
+    IExecutionContext* trt_by_batch[MAX_BATCH_SIZE] = { }; // context of the optimization profile serving each batch size
+    GraphWithNodes graphs[MAX_BATCH_SIZE]; // one per batch size
+    cudaGraphExec_t records[MAX_BATCH_SIZE] = { };
     __half* input_buffer = nullptr;
     __half* input_h_buffer = nullptr;
     __half* batch_buffer = nullptr;
@@ -121,8 +121,9 @@ TRTContext& trt_receiver_init_context(int make_stream);
 
 void trt_receiver_run(TRTContext* context_, cudaStream_t stream,
                       size_t batch_size, __half const* in_active_ports, size_t num_tx,
-                      __half const* in_symbols, size_t num_subcarriers, size_t num_ofdm_symbols, size_t num_antenna,
-                      __half const* in_h, size_t num_pilots,
+                      __half const* in_symbols_real, __half const* in_symbols_imag,
+                      size_t num_subcarriers, size_t num_ofdm_symbols, size_t num_antenna,
+                      __half const* in_h_real, __half const* in_h_imag, size_t num_pilots,
                       int32_t const* in_dmrs_ofdm_pos, size_t num_dmrs_symbols, // num_tx x num_dmrs_symbols
                       int32_t const* in_dmrs_subcarrier_pos, size_t num_pilots_per_prb,
                       __half* outputs, uint32_t num_bits_per_symbol) {
@@ -137,34 +138,31 @@ void trt_receiver_run(TRTContext* context_, cudaStream_t stream,
         fflush(stderr);
         return;
     }
-    if (in_symbols) {
-        context.trt->setTensorAddress("rx_slot", (void*) in_symbols);
-        Dims symbol_dims;
-        symbol_dims.nbDims = 5;
-        symbol_dims.d[0] = 1;
-        symbol_dims.d[1] = num_subcarriers;
-        symbol_dims.d[2] = num_ofdm_symbols;
-        symbol_dims.d[3] = num_antenna;
-        symbol_dims.d[4] = 2;
-        context.trt->setInputShape("rx_slot", symbol_dims);
+    auto* trt = context.trt_by_batch[batch_size - 1];
+    if (in_symbols_real) {
+        Dims4 symbol_dims(batch_size, num_subcarriers, num_ofdm_symbols, num_antenna);
+        trt->setTensorAddress("received_real", (void*) in_symbols_real);
+        trt->setInputShape("received_real", symbol_dims);
+        trt->setTensorAddress("received_imag", (void*) in_symbols_imag);
+        trt->setInputShape("received_imag", symbol_dims);
 
-        context.trt->setTensorAddress("h_hat", (void*) in_h);
-        Dims h_dims = symbol_dims;
-        h_dims.d[1] = num_pilots;
-        h_dims.d[2] = num_tx;
-        context.trt->setInputShape("h_hat", h_dims);
+        Dims4 h_dims(batch_size, num_pilots, num_tx, num_antenna);
+        trt->setTensorAddress("ls_channel_real", (void*) in_h_real);
+        trt->setInputShape("ls_channel_real", h_dims);
+        trt->setTensorAddress("ls_channel_imag", (void*) in_h_imag);
+        trt->setInputShape("ls_channel_imag", h_dims);
 
-        context.trt->setTensorAddress("active_dmrs_ports", (void*) in_active_ports);
-        context.trt->setInputShape("active_dmrs_ports", Dims2(1, num_tx));
-        context.trt->setTensorAddress("dmrs_ofdm_pos", (void*) in_dmrs_ofdm_pos);
-        context.trt->setInputShape("dmrs_ofdm_pos", Dims2(num_tx, num_dmrs_symbols));
-        context.trt->setTensorAddress("dmrs_subcarrier_pos", (void*) in_dmrs_subcarrier_pos);
-        context.trt->setInputShape("dmrs_subcarrier_pos", Dims2(num_tx, num_pilots_per_prb / num_dmrs_symbols));
+        trt->setTensorAddress("active_users", (void*) in_active_ports);
+        trt->setInputShape("active_users", Dims2(batch_size, num_tx));
+        trt->setTensorAddress("dmrs_ofdm_indices", (void*) in_dmrs_ofdm_pos);
+        trt->setInputShape("dmrs_ofdm_indices", Dims2(num_tx, num_dmrs_symbols));
+        trt->setTensorAddress("dmrs_subcarrier_indices", (void*) in_dmrs_subcarrier_pos);
+        trt->setInputShape("dmrs_subcarrier_indices", Dims2(num_tx, num_pilots_per_prb / num_dmrs_symbols));
     }
     if (outputs) {
-        context.trt->setTensorAddress("output_1", outputs);
+        trt->setTensorAddress("llrs", outputs);
     }
-    context.trt->enqueueV3(stream);
+    trt->enqueueV3(stream);
 }
 
 #define TIMESTAMP_CLOCK_SOURCE CLOCK_MONOTONIC
@@ -181,25 +179,29 @@ static inline void memcpy_0ext(void* target, const void* source, size_t source_s
     memset((char*) target + zero_offset, 0, ext_size - zero_offset);
 }
 
+// Decodes batch_size windows of num_batch_subcarriers subcarriers, starting at the given block_offsets, in one inference.
+// Windows shorter than MAX_BLOCK_LEN are padded, which requires batch_size == 1.
 extern "C" void trt_receiver_decode_block(TRTContext* context_, cudaStream_t stream,
-                                          size_t batch_size, int16_t const* in_active_ports, size_t num_tx,
+                                          size_t batch_size, size_t const* block_offsets, size_t num_batch_subcarriers,
+                                          int16_t const* in_active_ports, size_t num_tx,
                                           int16_t const* in_symbols, size_t num_subcarriers, size_t num_ofdm_symbols, size_t num_antenna,
                                           float norm_scale,
                                           int16_t const* in_h, size_t num_pilots,
                                           int32_t const* in_dmrs_ofdm_pos, size_t num_dmrs_symbols, // num_tx x num_dmrs_symbols
                                           int32_t const* in_dmrs_subcarrier_pos, size_t num_pilots_per_prb,
-                                          size_t num_batch_subcarriers,
                                           int16_t* outputs, uint32_t num_bits_per_symbol) {
     auto& context = *context_;
 
-    uint32_t block_size = num_batch_subcarriers > OPT_BLOCK_LEN ? MAX_BLOCK_LEN : OPT_BLOCK_LEN;
+    uint32_t block_size = MAX_BLOCK_LEN;
     uint32_t pilot_block_size = block_size * max_num_pilots_per_prb / 12;
-    GraphWithNodes& graph_cfg = block_size == OPT_BLOCK_LEN ? context.graph_opt : context.graph_max;
-    cudaGraphExec_t& graphCtx = block_size == OPT_BLOCK_LEN ? context.record_opt : context.record_max;
+    GraphWithNodes& graph_cfg = context.graphs[batch_size - 1];
+    cudaGraphExec_t& graphCtx = context.records[batch_size - 1];
 
     size_t num_batch_pilots = (num_subcarriers > 0) ? num_batch_subcarriers * num_pilots / num_subcarriers : num_batch_subcarriers * max_num_pilots_per_prb / 12;
-    num_subcarriers = std::min(num_subcarriers, num_batch_subcarriers);
-    num_pilots = std::min(num_pilots, num_batch_pilots);
+    size_t num_row_pilots = num_batch_pilots / max_num_dmrs_symbols;
+    size_t symbol_size = 2 * num_ofdm_symbols * num_antenna;
+    size_t pilot_size = 2 * num_tx * num_antenna;
+    size_t llr_size = num_tx * num_ofdm_symbols * num_bits_per_symbol;
 
 #if defined(FORCE_HOST_COPY)
     struct timespec ts_begin, ts_end;
@@ -209,20 +211,24 @@ extern "C" void trt_receiver_decode_block(TRTContext* context_, cudaStream_t str
     auto* mapped_symbols = context.symbol_buffer;
     auto* mapped_h = context.h_buffer;
     auto* mapped_port_mask = (int16_t*) context.aux_buffer;
-    auto* mapped_ofdm_pos = (int32_t*) (mapped_port_mask + (batch_size * max_num_tx + 1) / 2 * 2);
+    auto* mapped_ofdm_pos = (int32_t*) (mapped_port_mask + (MAX_BATCH_SIZE * max_num_tx + 1) / 2 * 2);
     auto* mapped_subcarrier_pos = mapped_ofdm_pos + max_num_tx * max_num_dmrs_symbols;
     auto* mapped_llrs = context.llr_buffer;
     //auto* mapped_refs = context.ref_buffer;
     if (num_subcarriers > 0) {
-        memcpy_0ext((void*) mapped_symbols, in_symbols
-                  , sizeof(*in_symbols) * 2 * batch_size * num_subcarriers * num_ofdm_symbols * num_antenna
-                  , sizeof(*in_symbols) * 2 * batch_size * num_batch_subcarriers * num_ofdm_symbols * num_antenna);
-        memcpy_0ext((void*) mapped_h, in_h
-                  , sizeof(*in_h) * 2 * batch_size * num_pilots * num_tx * num_antenna
-                  , sizeof(*in_h) * 2 * batch_size * num_batch_pilots * num_tx * num_antenna);
-
-        for (uint32_t i = 0; i < batch_size * num_tx; ++i)
-            mapped_port_mask[i] = in_active_ports[i] ? 0x3c00 : 0; // half float 1.0
+        // in_h holds one row of channel estimates per DMRS symbol
+        size_t h_row_pilots = num_pilots / num_dmrs_symbols;
+        for (size_t b = 0; b < batch_size; ++b) {
+            memcpy(mapped_symbols + b * num_batch_subcarriers * symbol_size, in_symbols + block_offsets[b] * symbol_size,
+                   sizeof(*in_symbols) * num_batch_subcarriers * symbol_size);
+            size_t pilot_offset = block_offsets[b] * h_row_pilots / num_subcarriers;
+            for (size_t s = 0; s < max_num_dmrs_symbols; ++s)
+                memcpy(mapped_h + (b * max_num_dmrs_symbols + s) * num_row_pilots * pilot_size,
+                       in_h + (s * h_row_pilots + pilot_offset) * pilot_size,
+                       sizeof(*in_h) * num_row_pilots * pilot_size);
+            for (uint32_t i = 0; i < num_tx; ++i)
+                mapped_port_mask[b * num_tx + i] = in_active_ports[i] ? 0x3c00 : 0; // half float 1.0
+        }
         memcpy_0ext(mapped_port_mask, nullptr
                   , (batch_size * num_tx) * sizeof(*mapped_port_mask)
                   , (batch_size * max_num_tx + 1) / 2 * 2 * sizeof(*mapped_port_mask));
@@ -267,27 +273,34 @@ extern "C" void trt_receiver_decode_block(TRTContext* context_, cudaStream_t str
             int16_symbols_to_float16(stream, mapped_h, batch_size * num_batch_pilots * num_tx * num_antenna, norm_scale,
                                      (uint16_t*) context.input_h_buffer, 1);
 
-            // note: only supports batch_size == 1 currently
-            assert(batch_size == 1);
+            assert(batch_size == 1 || num_batch_subcarriers == block_size);
             reshape_and_pad_32bit(stream, (uint32_t*) context.input_buffer, batch_size, num_batch_subcarriers, num_ofdm_symbols, num_antenna,
                                   (uint32_t*) context.batch_buffer, batch_size, block_size, max_num_ofdm_symbols, max_num_antenna);
             reshape_and_pad_32bit(stream, (uint32_t*) context.input_h_buffer, batch_size*max_num_dmrs_symbols, num_batch_pilots/max_num_dmrs_symbols, num_tx, num_antenna,
                                   (uint32_t*) context.batch_h_buffer, batch_size*max_num_dmrs_symbols, pilot_block_size/max_num_dmrs_symbols, max_num_tx, max_num_antenna);
         }
 
+        // the converted input buffers are free again; reuse them for the planar real/imag layout
+        uint32_t num_block_symbols = batch_size * block_size * max_num_ofdm_symbols * max_num_antenna;
+        uint32_t num_block_pilots = batch_size * pilot_block_size * max_num_tx * max_num_antenna;
+        __half* symbols_real = context.input_buffer;
+        __half* symbols_imag = context.input_buffer + num_block_symbols;
+        __half* h_real = context.input_h_buffer;
+        __half* h_imag = context.input_h_buffer + num_block_pilots;
+        split_complex_float16(stream, (uint16_t const*) context.batch_buffer, num_block_symbols, (uint16_t*) symbols_real, (uint16_t*) symbols_imag);
+        split_complex_float16(stream, (uint16_t const*) context.batch_h_buffer, num_block_pilots, (uint16_t*) h_real, (uint16_t*) h_imag);
+
         trt_receiver_run(&context, stream, batch_size, (__half*) mapped_port_mask, max_num_tx,
-                         context.batch_buffer, block_size, max_num_ofdm_symbols, max_num_antenna,
-                         context.batch_h_buffer, pilot_block_size,
+                         symbols_real, symbols_imag, block_size, max_num_ofdm_symbols, max_num_antenna,
+                         h_real, h_imag, pilot_block_size,
                          mapped_ofdm_pos, max_num_dmrs_symbols, // num_tx x num_dmrs_symbols
                          mapped_subcarrier_pos, max_num_pilots_per_prb,
                          context.output_buffer, num_bits_per_symbol);
 
         {
-            // note: only supports batch_size == 1 currently
-            assert(batch_size == 1);
             assert(max_num_tx == num_tx);
             gather_transposed_llrs(stream, (int16_t const*) context.output_buffer, max_num_tx * block_size, max_num_ofdm_symbols,
-                                   (int16_t*) context.decode_buffer, num_tx * num_batch_subcarriers, num_ofdm_symbols, num_bits_per_symbol);
+                                   (int16_t*) context.decode_buffer, num_tx * num_batch_subcarriers, num_ofdm_symbols, num_bits_per_symbol, batch_size);
 
             float16_llrs_to_int16(stream, (uint16_t const*) context.decode_buffer, batch_size * num_tx * num_batch_subcarriers * num_ofdm_symbols,
                                   mapped_llrs, num_bits_per_symbol);
@@ -368,7 +381,10 @@ extern "C" void trt_receiver_decode_block(TRTContext* context_, cudaStream_t str
 #if defined(FORCE_HOST_COPY)
     CHECK_CUDA(cudaStreamSynchronize(stream));
     clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_begin );
-    memcpy(outputs, mapped_llrs, sizeof(*outputs) * batch_size * num_tx * num_subcarriers * num_ofdm_symbols * num_bits_per_symbol);
+    // later windows overwrite the overlap with their predecessor
+    for (size_t b = 0; b < batch_size && num_subcarriers > 0; ++b)
+        memcpy(outputs + block_offsets[b] * llr_size, mapped_llrs + b * num_batch_subcarriers * llr_size,
+               sizeof(*outputs) * num_batch_subcarriers * llr_size);
     clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_end );
 #ifdef PRINT_TIMES
     time_ns = ts_end.tv_nsec - ts_begin.tv_nsec + 1000000000ll * (ts_end.tv_sec - ts_begin.tv_sec);
@@ -405,22 +421,24 @@ extern "C" void trt_receiver_decode(TRTContext* context_, cudaStream_t stream, i
 
     clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_begin );
 
-    for (size_t offset = 0; offset < num_subcarriers; offset += MAX_BLOCK_LEN) {
-        uint32_t num_batch_subcarriers = (uint32_t) std::min(num_subcarriers - offset, (size_t) MAX_BLOCK_LEN);
-
-        size_t symbol_offset = 2 * num_antenna * num_ofdm_symbols * offset;
-        size_t pilot_offset = symbol_offset * num_pilots / num_subcarriers * num_tx / num_ofdm_symbols;
-        size_t output_offset = num_tx * num_ofdm_symbols * num_bits_per_symbol * offset;
+    // full blocks only; the last block ends at the allocation edge and may overlap its predecessor
+    size_t num_blocks = (num_subcarriers + MAX_BLOCK_LEN - 1) / MAX_BLOCK_LEN;
+    size_t num_batch_subcarriers = std::min(num_subcarriers, (size_t) MAX_BLOCK_LEN);
+    size_t block_offsets[MAX_BATCH_SIZE];
+    for (size_t first_block = 0; first_block < num_blocks; first_block += max_batch_size) {
+        size_t batch_size = std::min(num_blocks - first_block, (size_t) max_batch_size);
+        for (size_t b = 0; b < batch_size; ++b)
+            block_offsets[b] = std::min((first_block + b) * MAX_BLOCK_LEN, num_subcarriers - num_batch_subcarriers);
 
         trt_receiver_decode_block(&context, stream,
-                                  1, in_active_ports, num_tx, // todo: convert port mask
-                                  &in_symbols[symbol_offset], num_subcarriers, num_ofdm_symbols, num_antenna,
+                                  batch_size, block_offsets, num_batch_subcarriers,
+                                  in_active_ports, num_tx, // todo: convert port mask
+                                  in_symbols, num_subcarriers, num_ofdm_symbols, num_antenna,
                                   norm_scale,
-                                  &in_h[pilot_offset], num_pilots,
+                                  in_h, num_pilots,
                                   in_dmrs_ofdm_pos, num_dmrs_symbols, // num_tx x num_dmrs_symbols
                                   in_dmrs_subcarrier_pos, num_pilots_per_prb,
-                                  num_batch_subcarriers,
-                                  &outputs[output_offset], num_bits_per_symbol);
+                                  outputs, num_bits_per_symbol);
     }
 
 #if !(defined(FORCE_HOST_COPY))
@@ -478,6 +496,31 @@ TRTContext& trt_receiver_init_context(int make_stream) {
         cudaStreamSetAttribute(context.default_stream, cudaStreamAttributeSynchronizationPolicy, &attr);
     }
 
+    for (uint32_t b = 0; b < MAX_BATCH_SIZE; ++b)
+        context.trt_by_batch[b] = context.trt;
+#if NV_TENSORRT_MAJOR >= 10
+    // one context per optimization profile; a batch size uses its static
+    // profile if the plan has one, otherwise the last (dynamic) profile
+    int32_t num_profiles = engine->getNbOptimizationProfiles();
+    std::vector<IExecutionContext*> profile_contexts(num_profiles, context.trt);
+    for (int32_t p = 1; p < num_profiles; ++p) {
+        profile_contexts[p] = engine->createExecutionContext(ExecutionContextAllocationStrategy::kSTATIC);
+        profile_contexts[p]->setOptimizationProfileAsync(p, context.default_stream);
+    }
+    CHECK_CUDA(cudaStreamSynchronize(context.default_stream));
+    for (uint32_t b = 1; b <= max_batch_size; ++b) {
+        int32_t selected = num_profiles - 1;
+        for (int32_t p = 0; p < num_profiles; ++p) {
+            if (engine->getProfileShape("received_real", p, OptProfileSelector::kMIN).d[0] == b &&
+                engine->getProfileShape("received_real", p, OptProfileSelector::kMAX).d[0] == b) {
+                selected = p;
+                break;
+            }
+        }
+        context.trt_by_batch[b - 1] = profile_contexts[selected];
+    }
+#endif
+
     cudaMalloc((void**) &context.input_buffer, sizeof(*context.input_buffer) * 2 * MAX_BATCH_SIZE * MAX_BLOCK_LEN * max_num_ofdm_symbols * max_num_antenna);
     cudaMalloc((void**) &context.input_h_buffer, sizeof(*context.input_h_buffer) * 2 * MAX_BATCH_SIZE * MAX_BLOCK_LEN/12 * max_num_pilots_per_prb * max_num_tx * max_num_antenna);
     cudaMalloc((void**) &context.batch_buffer, sizeof(*context.batch_buffer) * 2 * MAX_BATCH_SIZE * MAX_BLOCK_LEN * max_num_ofdm_symbols * max_num_antenna);
@@ -498,28 +541,31 @@ TRTContext& trt_receiver_init_context(int make_stream) {
   #undef DEVICE_IO_ALLOC
 
 #ifdef USE_GRAPHS
-    // record graphs for optimal and max block size
-    for (int i = 0; i < 1+(MAX_BLOCK_LEN!=OPT_BLOCK_LEN); ++i) {
-        int16_t in_symbols[MAX_BATCH_SIZE * MAX_BLOCK_LEN * 14 * 16] = {};
-        int16_t in_h[MAX_BATCH_SIZE * MAX_BLOCK_LEN * 4 * 2 * 16] = {};
-        int16_t outputs[MAX_BATCH_SIZE * MAX_BITS_PER_SYMBOL * MAX_BLOCK_LEN * 14 * 2] = {};
-        int16_t in_active_ports[2 * 2] = { 1, 1 };
-        int32_t in_dmrs_ofdm_pos[2 * 6] = { 0, 2, 4, 6, 8, 10 };
-        int32_t in_dmrs_subcarrier_pos[2 * 7] = { 0, 2, 4, 6, 8, 10, 12 };
-        size_t num_batch_symbols = i == 0 ? OPT_BLOCK_LEN : MAX_BLOCK_LEN;
-        size_t num_bits_per_symbol = 4;
+    // record one graph per batch size
+    std::vector<int16_t> in_symbols(MAX_BATCH_SIZE * MAX_BLOCK_LEN * 14 * 16);
+    std::vector<int16_t> in_h(MAX_BATCH_SIZE * MAX_BLOCK_LEN * 4 * 2 * 16);
+    std::vector<int16_t> outputs(MAX_BATCH_SIZE * MAX_BITS_PER_SYMBOL * MAX_BLOCK_LEN * 14 * 2);
+    int16_t in_active_ports[2 * 2] = { 1, 1 };
+    int32_t in_dmrs_ofdm_pos[2 * 6] = { 0, 2, 4, 6, 8, 10 };
+    int32_t in_dmrs_subcarrier_pos[2 * 7] = { 0, 2, 4, 6, 8, 10, 12 };
+    size_t block_offsets[MAX_BATCH_SIZE];
+    for (size_t b = 0; b < MAX_BATCH_SIZE; ++b)
+        block_offsets[b] = b * MAX_BLOCK_LEN;
+    size_t num_bits_per_symbol = 4;
+    for (size_t batch_size = 1; batch_size <= max_batch_size; ++batch_size) {
+        size_t num_subcarriers = batch_size * MAX_BLOCK_LEN;
 
         // pre-allocate, then record
         for (int a = 0; a < 50; ++a) { // run the graph a couple of times to trigger re-optimizers
             trt_receiver_decode_block(&context, context.default_stream,
-                                      1, in_active_ports, 1,
-                                      in_symbols, a * num_batch_symbols, max_num_ofdm_symbols, max_num_antenna,
+                                      batch_size, block_offsets, MAX_BLOCK_LEN,
+                                      in_active_ports, 1,
+                                      in_symbols.data(), a ? num_subcarriers : 0, max_num_ofdm_symbols, max_num_antenna,
                                       1.0f,
-                                      in_h, a * num_batch_symbols * max_num_pilots_per_prb / 12,
+                                      in_h.data(), (a ? num_subcarriers : 0) * max_num_pilots_per_prb / 12,
                                       in_dmrs_ofdm_pos, max_num_dmrs_symbols,
                                       in_dmrs_subcarrier_pos, max_num_pilots_per_prb / max_num_dmrs_symbols,
-                                      num_batch_symbols,
-                                      outputs, num_bits_per_symbol);
+                                      outputs.data(), num_bits_per_symbol);
         }
     }
 #endif
@@ -553,6 +599,11 @@ extern "C" TRTContext* trt_receiver_init(int make_stream) {
                         "(missing, empty, or built with an incompatible TensorRT version)\n",
                 weight_file.c_str());
         fflush(stderr);
+    } else {
+        Dims max_dims = engine->getProfileShape("received_real", engine->getNbOptimizationProfiles() - 1, OptProfileSelector::kMAX);
+        if (max_dims.nbDims > 0)
+            max_batch_size = (uint32_t) std::max(std::min((int64_t) MAX_BATCH_SIZE, (int64_t) max_dims.d[0]), (int64_t) 1);
+        printf("TRT engine supports %u blocks per inference\n", max_batch_size);
     }
 
     return &trt_receiver_init_context(make_stream);
@@ -577,8 +628,10 @@ namespace nanobind::detail {
 }
 
 NB_MODULE(trt_receiver, m) {
-    m.def("run_nrx", [](const nb::ndarray<__half, nb::shape<1, -1, -1, -1, 2>, nb::device::cpu>& symbols,
-                        const nb::ndarray<__half, nb::shape<1, -1, -1, -1, 2>, nb::device::cpu>& h,
+    m.def("run_nrx", [](const nb::ndarray<__half, nb::shape<1, -1, -1, -1>, nb::device::cpu>& symbols_real,
+                        const nb::ndarray<__half, nb::shape<1, -1, -1, -1>, nb::device::cpu>& symbols_imag,
+                        const nb::ndarray<__half, nb::shape<1, -1, -1, -1>, nb::device::cpu>& h_real,
+                        const nb::ndarray<__half, nb::shape<1, -1, -1, -1>, nb::device::cpu>& h_imag,
                         const nb::ndarray<__half, nb::shape<1, -1>, nb::device::cpu>& active_ports,
                         const nb::ndarray<int32_t, nb::shape<-1, -1>, nb::device::cpu>& dmrs_pos,
                         const nb::ndarray<int32_t, nb::shape<-1, -1>, nb::device::cpu>& subcarrier_pos,
@@ -586,48 +639,44 @@ NB_MODULE(trt_receiver, m) {
         auto* context = trt_receiver_init(1); // lazy
 
         __half *data = nullptr;
-        size_t num_llrs = symbols.shape(0) * symbols.shape(1) * symbols.shape(2) * bits_per_symbol * active_ports.shape(1);
+        size_t num_llrs = symbols_real.shape(0) * symbols_real.shape(1) * symbols_real.shape(2) * bits_per_symbol * active_ports.shape(1);
         cudaMallocManaged((void**) &data, std::max(sizeof(*data) * num_llrs, (size_t) 16));
         memset(data, 0, sizeof(*data) * num_llrs);
         nb::capsule owner(data, [](void *p) noexcept { cudaFree(p); });
 
-        cudaHostRegister(symbols.data(), sizeof(*symbols.data()) * symbols.size(), cudaHostRegisterDefault);
-        __half const *mappedData = nullptr;
-        cudaHostGetDevicePointer((void**) &mappedData, (void*) symbols.data(), 0);
-
-        cudaHostRegister(h.data(), sizeof(*h.data()) * h.size(), cudaHostRegisterDefault);
-        __half const *mappedH = nullptr;
-        cudaHostGetDevicePointer((void**) &mappedH, (void*) h.data(), 0);
-
-        cudaHostRegister(active_ports.data(), sizeof(*active_ports.data()) * active_ports.size(), cudaHostRegisterDefault);
-        __half const *mappedPorts = nullptr;
-        cudaHostGetDevicePointer((void**) &mappedPorts, (void*) active_ports.data(), 0);
-
-        cudaHostRegister(dmrs_pos.data(), sizeof(*dmrs_pos.data()) * dmrs_pos.size(), cudaHostRegisterDefault);
-        int32_t const *mappedDMRSPos = nullptr;
-        cudaHostGetDevicePointer((void**) &mappedDMRSPos, (void*) dmrs_pos.data(), 0);
-
-        cudaHostRegister(subcarrier_pos.data(), sizeof(*subcarrier_pos.data()) * subcarrier_pos.size(), cudaHostRegisterDefault);
-        int32_t const *mappedSubcarrierPos = nullptr;
-        cudaHostGetDevicePointer((void**) &mappedSubcarrierPos, (void*) subcarrier_pos.data(), 0);
+        auto map = [](auto const& array) {
+            cudaHostRegister(array.data(), sizeof(*array.data()) * array.size(), cudaHostRegisterDefault);
+            decltype(array.data()) mapped = nullptr;
+            cudaHostGetDevicePointer((void**) &mapped, (void*) array.data(), 0);
+            return mapped;
+        };
+        __half const *mappedSymbolsReal = map(symbols_real);
+        __half const *mappedSymbolsImag = map(symbols_imag);
+        __half const *mappedHReal = map(h_real);
+        __half const *mappedHImag = map(h_imag);
+        __half const *mappedPorts = map(active_ports);
+        int32_t const *mappedDMRSPos = map(dmrs_pos);
+        int32_t const *mappedSubcarrierPos = map(subcarrier_pos);
 
         trt_receiver_run(context, 0,
                          1, mappedPorts, active_ports.shape(1),
-                         mappedData, symbols.shape(1), symbols.shape(2), symbols.shape(3),
-                         mappedH, h.shape(1),
+                         mappedSymbolsReal, mappedSymbolsImag, symbols_real.shape(1), symbols_real.shape(2), symbols_real.shape(3),
+                         mappedHReal, mappedHImag, h_real.shape(1),
                          mappedDMRSPos, dmrs_pos.shape(1),
                          mappedSubcarrierPos, subcarrier_pos.shape(1) * dmrs_pos.shape(1),
                          data, bits_per_symbol);
         cudaStreamSynchronize(context->default_stream);
 
-        cudaHostUnregister(symbols.data());
-        cudaHostUnregister(h.data());
+        cudaHostUnregister(symbols_real.data());
+        cudaHostUnregister(symbols_imag.data());
+        cudaHostUnregister(h_real.data());
+        cudaHostUnregister(h_imag.data());
         cudaHostUnregister(active_ports.data());
         cudaHostUnregister(dmrs_pos.data());
         cudaHostUnregister(subcarrier_pos.data());
 
         return nb::ndarray<nb::numpy, __half>(data,
-            {symbols.shape(0), bits_per_symbol, active_ports.shape(1), symbols.shape(1), symbols.shape(2)}, owner);
+            {symbols_real.shape(0), bits_per_symbol, active_ports.shape(1), symbols_real.shape(1), symbols_real.shape(2)}, owner);
     });
     m.def("decode", [](const nb::ndarray<int16_t, nb::shape<1, -1, -1, -1, 2>, nb::device::cpu>& symbols,
                        const nb::ndarray<int16_t, nb::shape<1, -1, -1, -1, 2>, nb::device::cpu>& h,

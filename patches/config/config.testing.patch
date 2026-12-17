@@ -1,6 +1,6 @@
 diff --git .env .env
 new file mode 100644
-index 0000000..febf5bd
+index 0000000..4ce5129
 --- /dev/null
 +++ .env
 @@ -0,0 +1,47 @@
@@ -20,24 +20,24 @@ index 0000000..febf5bd
 +
 +GNB_TAG=latest
 +UE_TAG=latest
-+AMF_TAG=v2.1.10
-+SMF_TAG=v2.1.10
-+UPF_TAG=v2.1.10
-+TRFGEN_TAG=latest
++AMF_TAG=v2.2.2
++SMF_TAG=v2.2.2
++UPF_TAG=v2.2.2
++TRFGEN_TAG=noble
 +FLEXRIC_TAG=latest
 +
 +# =============================================================================
 +# gNB Extra Options
 +# =============================================================================
 +
-+GNB_THREAD_POOL="--thread-pool 3,4"
++GNB_THREAD_POOL="--thread-pool ${SRK_THREAD_POOL:-3,4}"
 +
 +
 +# =============================================================================
 +# UE Extra Options (soft-UE only)
 +# =============================================================================
 +
-+UE_EXTRA_OPTIONS="-C 3604800000 -r 24 --numerology 1 --ssb 24 --thread-pool 4,5"
++UE_EXTRA_OPTIONS="-C 3604800000 -r 24 --numerology 1 --ssb 24 --thread-pool ${SRK_UE_THREAD_POOL:-4,5}"
 +
 +# =============================================================================
 +# B200/USRP Hardware Configuration
@@ -50,4 +50,4 @@ index 0000000..febf5bd
 +# =============================================================================
 +
 +GNB_RF_OPTIONS="--rfsim"
-+UE_RF_OPTIONS="--rfsim --telnetsrv --rfsimulator.serveraddr 192.168.71.140"
++UE_RF_OPTIONS="--rfsim --telnetsrv --rfsimulator.[0].serveraddr 192.168.71.140"

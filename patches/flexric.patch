@@ -1,0 +1,41 @@
+From 87e52669caed6573bb5589e23995f86bff2c3260 Mon Sep 17 00:00:00 2001
+From: Guillermo Marcus <gmarcus@nvidia.com>
+Date: Thu, 10 Dec 2026 13:44:31 +0100
+Subject: [PATCH] fix(xapp): link the NR RRC objects into libe42_xapp_shared.so
+
+Since 07336687 ("Add SQLite backend for RC measurements and KPM
+distributions"), the xApp database uses the NR RRC ASN.1 types, so
+libe42_xapp_shared.so references symbols such as
+asn_DEF_NR_UL_DCCH_Message. They are only linked into e42_xapp, so
+loading the shared library fails, which breaks the Python xApp SDK:
+
+  ImportError: .../libe42_xapp_shared.so: undefined symbol:
+  asn_DEF_NR_UL_DCCH_Message
+
+Link the same libraries into e42_xapp_shared.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ src/xApp/CMakeLists.txt | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/xApp/CMakeLists.txt b/src/xApp/CMakeLists.txt
+index 609bf29..fe37d7a 100644
+--- a/src/xApp/CMakeLists.txt
++++ b/src/xApp/CMakeLists.txt
+@@ -106,6 +106,12 @@ if(E2AP_ENCODING STREQUAL "ASN")
+             )
+ 
+ 	 target_compile_options(e42_xapp_shared PRIVATE "-DASN_DISABLE_OER_SUPPORT" -fPIC)
++  target_link_libraries(e42_xapp_shared
++                     PRIVATE
++                     asn1_nr_rrc
++                     sm_common_dec_asn_obj_rc
++                     3gpp_derived_ie_dec_asn_obj_rc
++                    )
+ 
+ if(E2AP_VERSION STREQUAL "E2AP_V1")
+ 	target_include_directories(e42_xapp_shared PRIVATE "../lib/e2ap/v1_01/ie/asn")
+-- 
+2.43.0
+

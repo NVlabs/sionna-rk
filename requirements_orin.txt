@@ -1,11 +1,18 @@
-sionna-no-rt >= 2.0
-torch
-numpy
+# JetPack 6.2.1 shares CUDA 12.6 with the NVIDIA v61 PyTorch wheel.
+# Install Sionna separately: see scripts/orin-jetpack.sh.
+torch @ https://developer.download.nvidia.com/compute/redist/jp/v61/pytorch/torch-2.5.0a0+872d972e41.nv24.08.17622132-cp310-cp310-linux_aarch64.whl#sha256=6f75fd2d2ef840ede1a90dbcf40a5458214bee26cc803fa510cda2e8978d972a
+nvidia-cusparselt-cu12==0.6.2
+# Jetson PyTorch uses the NumPy 1.x ABI. Keep the ONNX stack compatible.
+numpy==1.26.4
+h5py==3.12.1
+ml-dtypes==0.5.3
+onnx==1.17.0
+onnxscript==0.1.0
+importlib-resources
+scipy
 matplotlib
 nanobind
-onnx
-onnxscript
 pytest
-#tensorrt
 pyzmq
 pyyaml
+mcp>=2

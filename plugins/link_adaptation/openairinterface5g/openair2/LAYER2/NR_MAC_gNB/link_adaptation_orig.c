@@ -24,12 +24,7 @@ int link_adaptation_get_mcs_from_bler(const NR_bler_options_t *bler_options,
                       int max_mcs,
                       frame_t frame)
 {
-  /* first call: everything is zero. Initialize to sensible default */
-  if (bler_stats->last_frame == 0 && bler_stats->mcs == 0) {
-    bler_stats->last_frame = frame;
-    bler_stats->mcs = 9;
-    bler_stats->bler = (bler_options->lower + bler_options->upper) / 2.0f;
-  }
+  // bler_stats is initialized by the MAC when the UE is added (MCS 6, within min_mcs/max_mcs)
   int diff = frame - bler_stats->last_frame;
   if (diff < 0) // wrap around
     diff += 1024;
@@ -48,12 +43,13 @@ int link_adaptation_get_mcs_from_bler(const NR_bler_options_t *bler_options,
   int new_mcs = old_mcs;
   if (bler_stats->bler < bler_options->lower && old_mcs < max_mcs && num_dl_sched > 3)
     new_mcs += 1;
-  else if ((bler_stats->bler > bler_options->upper && old_mcs > 6) // above threshold
-      || (num_dl_sched <= 3 && old_mcs > 9))                                // no activity
+  else if (bler_stats->bler > bler_options->upper) // above threshold
     new_mcs -= 1;
   // else we are within threshold boundaries
+  new_mcs = max(bler_options->min_mcs, min(new_mcs, max_mcs));
 
   bler_stats->last_frame = frame;
+  bler_stats->last_num_sched = num_dl_sched;
   bler_stats->mcs = new_mcs;
   memcpy(bler_stats->rounds, stats->rounds, sizeof(stats->rounds));
   LOG_D(MAC, "frame %4d MCS %d -> %d (num_dl_sched %d, num_dl_retx %d, BLER wnd %.3f avg %.6f)\n",

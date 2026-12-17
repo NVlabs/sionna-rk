@@ -1,12 +1,9 @@
 *.pyc
 __pycache__/
+/imgui.ini
 doc/build
 doc/public
 doc/_build
-profiler/reports
-dev/
-configs/**/.env
-configs/**/docker-compose.override.yaml
 **/demapper_in.txt
 **/demapper_out.txt
 *.csv
@@ -14,8 +11,8 @@ configs/**/docker-compose.override.yaml
 *.pdf
 **/link_adaptation/.old
 .vscode/settings.json
-plugins/ldpc_cuda/build
-plugins/ldpc_cuda/test/*.so
+plugins/ldpc_srk_cuda/build
+plugins/ldpc_srk_cuda/test/*.so
 ext/
 env/
 .env/
@@ -23,8 +20,10 @@ env/
 .vscode/
 **/results/data/*
 !doc/source/plugins/link_adaptation/**/*.pdf
-plugins/ldpc_cuda/src/runtime/build/*
+plugins/ldpc_srk_cuda/src/runtime/build/*
 *.plan
 *.fp16.onnx
 *.log
 **/build/
+plugins/rf_lab/hotswap/
+docs/

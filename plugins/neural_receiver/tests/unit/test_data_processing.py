@@ -34,6 +34,14 @@ def test_llr_conversion(data_processing_module, num_symbols, num_bits):
 
     assert np.all(llrs_i == llrs_i_ref)
 
+def test_llr_conversion_saturates(data_processing_module):
+    dp = data_processing_module
+    llrs_h = np.array([[200, -200, 127.9, -128.5]], dtype=np.float16)
+
+    llrs_i = dp.float16_llrs_to_int16(llrs_h)
+
+    assert np.all(llrs_i == [[32767, -32768, 32736, -32768]])
+
 @pytest.mark.parametrize("num_symbols", [(1024), (32), (24), (2), (1), (0)])
 @pytest.mark.parametrize("num_bits", [(2), (4)])
 def test_inversion(data_processing_module, num_symbols, num_bits):
@@ -65,6 +73,15 @@ def test_pad_reshape(data_processing_module, num_symbols, num_ofdm, num_antennas
     padded = dp.reshape_and_pad_32bit(values, out_shape)
 
     assert np.all(padded == padded_ref)
+
+@pytest.mark.parametrize("num_values", [(3744), (288), (1)])
+def test_split_complex(data_processing_module, num_values):
+    dp = data_processing_module
+    values = np.random.standard_normal(size=(num_values, 2)).astype(np.float16)
+
+    planar = dp.split_complex_float16(values)
+
+    assert np.all(planar == values.T)
 
 @pytest.mark.parametrize("num_symbols", [(1024), (288), (32), (24), (2), (1), (0)])
 @pytest.mark.parametrize("num_ofdm", [(2), (13), (15)])

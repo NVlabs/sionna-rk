@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <cjson/cJSON.h>
+#include <cJSON.h>
 #include "cir_file.h"
 
 // Configuration parameters (loaded from JSON)
@@ -190,6 +190,14 @@ static int load_packed_cir_data(const char *bin_path,
 
 int32_t cir_file_init(const char* folder_path, int num_symbols_per_slot)
 {
+    if (!folder_path || num_symbols_per_slot <= 0) {
+        printf("CIR_FILE: folder_path is required and num_symbols_per_slot must be positive\n");
+        return -1;
+    }
+    if (g_cir_data != NULL) {
+        cir_file_shutdown();
+    }
+
     // Store num_symbols_per_slot
     g_num_symbols_per_slot = num_symbols_per_slot;
 
@@ -217,6 +225,11 @@ int32_t cir_file_init(const char* folder_path, int num_symbols_per_slot)
         free(cirs_bin_path);
         return -1;
     }
+    if (g_num_taps <= 0 || g_num_cirs < g_num_symbols_per_slot) {
+        printf("CIR_FILE: num_taps must be positive and at least one complete slot is required\n");
+        free(cirs_bin_path);
+        return -1;
+    }
 
     // Calculate CIR entry size:
     // - 1 float for norm
@@ -229,11 +242,6 @@ int32_t cir_file_init(const char* folder_path, int num_symbols_per_slot)
     g_cir_entry_size_bytes = (g_cir_entry_size_bytes + 3) & ~3;
 
     // Validate and compute number of slots
-    if (g_num_symbols_per_slot <= 0) {
-        printf("CIR_FILE: num_symbols_per_slot must be positive\n");
-        free(cirs_bin_path);
-        return -1;
-    }
     if (g_num_cirs % g_num_symbols_per_slot != 0) {
         int num_slots = g_num_cirs / g_num_symbols_per_slot;
         int num_extra_cirs = g_num_cirs % g_num_symbols_per_slot;
@@ -289,6 +297,10 @@ int32_t cir_file_shutdown(void)
 
 const void* cir_file_read(void)
 {
+    if (!g_cir_data || g_num_slots <= 0) {
+        return NULL;
+    }
+
     // Calculate offset for the current slot
     // Each slot has num_symbols_per_slot entries
     size_t slot_offset = (size_t)g_current_slot * g_num_symbols_per_slot * g_cir_entry_size_bytes;

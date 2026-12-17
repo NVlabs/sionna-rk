@@ -10,7 +10,7 @@ check-license
 
 # functions
 function usage() {
-    echo "Usage: $0 [-h|--help] [--clean] [--debug] [--branch <branchname>] [--no-build] [--tag <tagname>] [--arch (x86|arm64)] --source <kit-rootdir> --dest <oai-cn5g-fed_dir>"
+    echo "Usage: $0 [-h|--help] [--clean] [--debug] [--branch <branchname>] [--no-build] [--tag <tagname>] --source <kit-rootdir> --dest <oai-cn5g-fed_dir>"
     exit 1
 }
 
@@ -27,8 +27,7 @@ function popd() {
 default_dir=$(realpath $(dirname "${BASH_SOURCE[0]}")/../)
 source_dir=${source_dir:-"$default_dir"}
 dest_dir=${dest_dir:-$(realpath -sm "./ext/oai-cn5g-fed")}
-arch=${arch:-$(uname -m)}
-branch=${branch:-"v2.1.0-1.2"}
+branch=${branch:-"v2.2.2"}
 tag=${tag:-"$branch"}
 clean_dest=0
 no_build=0
@@ -36,19 +35,6 @@ debug=0
 # Parse command-line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --arch)
-            case $2 in
-                arm64|x86)
-                    arch="$2"
-                    shift
-                    ;;
-                *)
-                    echo "Invalid architecture. Use arm64 or x86."
-                    usage
-                    exit 1
-                    ;;
-            esac
-            ;;
         -h|--help) usage ;;
         --source) source_dir="$2"; shift ;;
         --dest) dest_dir="$2"; shift ;;
@@ -67,24 +53,12 @@ if [ -z "$source_dir" ] || [ -z "$dest_dir" ]; then
     usage
 fi
 
-# transform arch parameters
-case $arch in
-    x86_64) arch="x86" ;;
-    aarch64) arch="arm64" ;;
-    arm64 | x86) ;;	# valid options
-    *)
-        echo "Arch $arch is not supported. exiting."
-        exit 1
-        ;;
-esac
-
 # Convert source_dir and dest_dir to absolute paths
 source_dir=$(realpath -sm "$source_dir")
 dest_dir=$(realpath -sm "$dest_dir")
 
 echo "source: $source_dir"
 echo "dest: $dest_dir"
-echo "arch: $arch"
 
 # If clean install, remove destination directory
 if [ "$clean_dest" = "1" ] && [ -d "$dest_dir" ]; then
@@ -122,14 +96,6 @@ pushd "$dest_dir"
     --lmf-branch "$branch"
 popd
 echo "Completed Sync."
-
-# if we are on Jetson, apply patches
-if [ "$arch" = "arm64" ]; then
-    echo "Apply ARM64 patches..."
-    "${source_dir}/scripts/patch-oai-cn5g.sh" --patch "${source_dir}/patches/oai-cn5g.patch" --dest "$dest_dir"
-else
-    echo "Arch is '$arch', nothing to patch."
-fi
 
 if [ "$no_build" = "0" ]; then
     echo "Build OAI 5G Core Network images..."

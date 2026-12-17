@@ -20,4 +20,4 @@ build:
     command: ./scripts/build-trt-plans.sh --plan ./models/nrx_oai.host.plan
   container:
     enabled: true
-    command: docker run --runtime=nvidia -v ../../plugins/:/mnt/plugins -v ../../ext/neural_rx:/mnt/neural_rx --rm -t ran-build-cuda:latest /mnt/plugins/neural_receiver/scripts/build-trt-plans.sh --onnx /mnt/neural_rx/onnx_models/nrx_oai.onnx --plan /mnt/plugins/neural_receiver/models/nrx_oai.plan
+    command: bash ../common/build-container-plan.sh neural_receiver

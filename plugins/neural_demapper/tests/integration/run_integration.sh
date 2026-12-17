@@ -80,6 +80,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 
 echo "Neural Demapper Integration Test (config: $CONFIG_NAME)"
+CONFIG_NAME="$CONFIG_NAME" bash "$REPO_ROOT/plugins/common/build-container-plan.sh" neural_demapper
 
 # Change to common config directory for docker-compose
 cd "$COMMON_CONFIG_DIR"
@@ -88,14 +89,14 @@ IPERF_OUT=""
 
 cleanup() {
     RET=$?
+    if [ $RET -ne 0 ]; then
+        echo "❌ Test failed."
+        docker logs oai-gnb --tail 50 2>&1 || true
+    fi
+
     echo "Cleaning up..."
     docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
     [ -n "$IPERF_OUT" ] && rm -f "$IPERF_OUT"
-
-    if [ $RET -ne 0 ]; then
-        echo "❌ Test failed."
-        docker logs oai-gnb --tail 50
-    fi
 }
 trap cleanup EXIT
 
@@ -112,11 +113,16 @@ docker compose --env-file "$ENV_FILE" up -d mysql oai-amf oai-smf oai-upf oai-ex
 sleep 20
 
 docker compose --env-file "$ENV_FILE" up -d oai-gnb
-sleep 15
+docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
+for _ in {1..30}; do
+    docker logs oai-gnb 2>&1 \
+        | grep -q "Initialized TRT demapper" \
+        && break
+    sleep 2
+done
 
-# Verify Neural Demapper loaded
-# The logs should show "Initializing TRT demapper" or similar, or the loader message.
-if docker logs oai-gnb 2>&1 | grep -qE "Initializing TRT demapper|library libdemapper_trt.so successfully loaded"; then
+# Verify Neural Demapper loaded (the OAI loader does not log successful loads)
+if docker logs oai-gnb 2>&1 | grep -q "Initialized TRT demapper"; then
     echo "✅ Neural Demapper (TRT) loaded"
 
 else
@@ -126,11 +132,14 @@ else
 fi
 
 # Start UE and run traffic test
-GNB_EXTRA_OPTIONS="$GNB_EXTRA_OPTIONS" GNB_THREAD_POOL="$GNB_THREAD_POOL" docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-sleep 15
+# Wait up to 60 seconds for UE attachment.
+UE_IP=""
+for _ in {1..30}; do
+    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+    [[ -n "$UE_IP" ]] && break
+    sleep 2
+done
 
-# Check UE IP
-UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || echo "")
 if [[ -z "$UE_IP" ]]; then
     echo "❌ UE has no IP"
     docker logs oai-nr-ue --tail 30
@@ -141,9 +150,15 @@ echo "✅ UE connected: $UE_IP"
 # Run iperf3 uplink test in background
 # Increased duration to allow time for GPU check
 IPERF_DURATION=15
+if is_jetson_platform; then
+    # Orin's default 24 PRBs can't carry 10M of UL traffic, and iperf3 then fails.
+    IPERF_BANDWIDTH="${IPERF_BANDWIDTH:-5M}"
+else
+    IPERF_BANDWIDTH="${IPERF_BANDWIDTH:-10M}"
+fi
 IPERF_OUT="$(mktemp -t iperf_out.XXXXXX)"
-echo "Running iperf3 test ($IPERF_DURATION s, 10M bandwidth)..."
-docker exec oai-nr-ue iperf3 -u -t $IPERF_DURATION -i 1 -b 10M -B 12.1.1.2 -c 192.168.72.135 > "$IPERF_OUT" 2>&1 &
+echo "Running iperf3 test ($IPERF_DURATION s, $IPERF_BANDWIDTH bandwidth)..."
+docker exec oai-nr-ue iperf3 -u -t $IPERF_DURATION -i 1 -b $IPERF_BANDWIDTH -B 12.1.1.2 -c 192.168.72.135 > "$IPERF_OUT" 2>&1 &
 IPERF_PID=$!
 
 # Check GPU load while iperf is running
@@ -181,7 +196,11 @@ for i in {1..5}; do
 done
 
 # Wait for iperf to finish
-wait $IPERF_PID || true
+if ! wait "$IPERF_PID"; then
+    cat "$IPERF_OUT"
+    echo "❌ iperf3 failed"
+    exit 1
+fi
 IPERF_OUTPUT=$(cat "$IPERF_OUT")
 echo "$IPERF_OUTPUT"
 
@@ -207,7 +226,8 @@ echo "✅ No TensorRT engine load errors"
 if echo "$IPERF_OUTPUT" | grep -q "sender"; then
     echo "✅ iperf3 traffic sent"
 else
-    echo "⚠️ iperf3 reported no data sent (or failed). Proceeding to check GPU load."
+    echo "❌ iperf3 reported no data sent"
+    exit 1
 fi
 
 # 2. GPU Load

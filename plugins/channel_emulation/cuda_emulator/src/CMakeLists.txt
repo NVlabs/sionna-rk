@@ -17,11 +17,6 @@ if (ENABLE_DGX_OPTIMIZATIONS)
 endif ()
 
 add_library(chn_emu MODULE ${PHY_CHN_EMU_SRC})
-if (ENABLE_DGX_OPTIMIZATIONS)
-  set_target_properties(chn_emu PROPERTIES CUDA_ARCHITECTURES "120")
-else ()
-  set_target_properties(chn_emu PROPERTIES CUDA_ARCHITECTURES "87")
-endif ()
 set_target_properties(chn_emu PROPERTIES
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON

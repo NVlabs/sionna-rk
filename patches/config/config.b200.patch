@@ -1,18 +1,16 @@
 diff --git .env .env
 new file mode 100644
-index 0000000..f71e8f6
+index 0000000..cad6f8c
 --- /dev/null
 +++ .env
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,81 @@
 +# =============================================================================
 +# Config Files
 +# =============================================================================
 +
 +SYSTEM_CONFIG="../common/sys_config.yaml"
-+GNB_CONFIG="../common/gnb.sa.band78.24prbs.conf"
-+
-+CUDA_MPS_PIPE_DIRECTORY=/tmp/nvidia-mps
-+CUDA_MPS_LOG_DIRECTORY=/tmp/nvidia-log
++# Per-platform PRB and CPU pool defaults live in config/common/platforms/.
++GNB_CONFIG="../common/gnb.sa.band78.${SRK_PRBS:-24}prbs.conf"
 +
 +# =============================================================================
 +# Image Tags
@@ -22,24 +20,24 @@ index 0000000..f71e8f6
 +GNB_TAG=latest
 +UE_IMAGE=oai-nr-ue-cuda
 +UE_TAG=latest
-+AMF_TAG=v2.1.10
-+SMF_TAG=v2.1.10
-+UPF_TAG=v2.1.10
-+TRFGEN_TAG=latest
++AMF_TAG=v2.2.2
++SMF_TAG=v2.2.2
++UPF_TAG=v2.2.2
++TRFGEN_TAG=noble
 +FLEXRIC_TAG=latest
 +
 +# =============================================================================
 +# gNB Extra Options
 +# =============================================================================
 +
-+# note that this is platform specific
++# Fallback for unknown platforms; see config/common/platforms/.
 +GNB_THREAD_POOL="--thread-pool ${SRK_THREAD_POOL:-6,7,8,9,10,11}"
 +
-+#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _cuda"
++#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _srk_cuda"
 +
 +# --- Tutorials (activate by loading the library) ---
 +# CUDA LDPC
-+#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _cuda"
++#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _srk_cuda"
 +
 +# Demapper
 +#GNB_EXTRA_OPTIONS="--loader.demapper.shlibversion _orig"
@@ -48,7 +46,7 @@ index 0000000..f71e8f6
 +
 +# Neural Receiver
 +# works best with 24 PRBs
-+#GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _trt --MACRLCs.[0].ul_max_mcs 10"
++#GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _neural_rx --MACRLCs.[0].ul_max_mcs 10"
 +
 +# Link Adaptation (see plugins/link_adaptation/doc/)
 +#GNB_EXTRA_OPTIONS="--loader.link_adaptation.shlibversion _log"                    # OAI-LA + CSV stats
@@ -62,18 +60,14 @@ index 0000000..f71e8f6
 +# Option 2: ZMQ-based CIR (receives CIR data via ZMQ at runtime, use with SionnaRT GUI)
 +#GNB_EXTRA_OPTIONS="--cir-zmq-num-taps 48"
 +
-+# MPS active thread percentage (only relevant when running the SionnaRT GUI)
-+#MPS_ACTIVE_THREAD_PCT=30.0
++# Agentic RF Lab (hot-swappable channel estimator, evaluated with the file-based channel emulator)
++#GNB_EXTRA_OPTIONS="--loader.chest.shlibversion _hotswap --cir-folder /opt/oai-gnb/plugins/channel_emulation/data/pass_through_cir"
 +
 +# =============================================================================
 +# UE Extra Options (soft-UE only)
 +# =============================================================================
-+UE_EXTRA_OPTIONS="-C 3319680000 -r 24 --numerology 1 --ssb 516 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+
-+# --- PRB configs (uncomment one to replace UE_EXTRA_OPTIONS above) ---
-+#UE_EXTRA_OPTIONS="-C 3604800000 -r 24 --numerology 1 --ssb 24 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+#UE_EXTRA_OPTIONS="-C 3309480000 -r 51 --numerology 1 --ssb 238 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+#UE_EXTRA_OPTIONS="-C 3319680000 -r 106 --numerology 1 --ssb 516 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
++# SRK_UE_SSB is derived from SRK_PRBS by scripts/prb_options.sh (24: 24, 51: 186, 106: 516)
++UE_EXTRA_OPTIONS="-C 3604800000 -r ${SRK_PRBS:-24} --numerology 1 --ssb ${SRK_UE_SSB:-24} --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
 +
 +# =============================================================================
 +# B200/USRP Hardware Configuration
@@ -87,6 +81,56 @@ index 0000000..f71e8f6
 +# RF Options
 +# =============================================================================
 +
-+# add -E for three quarter sampling with 106 PRBs
-+GNB_RF_OPTIONS="--RUs.[0].sdr_addrs serial=${USRP_SERIAL} --continuous-tx"
-+UE_RF_OPTIONS="--usrp-args serial=${USRP_SERIAL_UE} --ue-fo-compensation --band 78"
++# scripts/prb_options.sh sets SRK_USRP_SAMPLING=-E (three quarter sampling) for 106 PRBs
++# SRK_USB_CPU pins the USRP's USB thread (usb_thread_core, see radio/USRP/usrp_lib.cpp in OAI)
++GNB_RF_OPTIONS="--RUs.[0].sdr_addrs serial=${USRP_SERIAL:-}${SRK_USB_CPU:+,usb_thread_core=${SRK_USB_CPU}} --continuous-tx ${SRK_USRP_SAMPLING:-} ${SRK_RADIO_CORES:-}"
++UE_RF_OPTIONS="--usrp-args serial=${USRP_SERIAL_UE:-} --ue-fo-compensation --band 78"
+diff --git docker-compose.shared-mps.yaml docker-compose.shared-mps.yaml
+new file mode 100644
+index 0000000..28426b1
+--- /dev/null
++++ docker-compose.shared-mps.yaml
+@@ -0,0 +1,43 @@
++# DGX Spark, B210 at 106 PRBs: the gNB and the Sionna RT GUI share one CUDA MPS
++# server. MPS serves a single user, so the gNB runs as the desktop user here
++# instead of root.
++services:
++  oai-gnb:
++    # Docker grants capabilities only to root. Start as root, then switch to
++    # the desktop user and keep the three gNB capabilities (setpriv).
++    cap_add: [SETUID, SETGID, SETPCAP]
++    entrypoint:
++      - /usr/bin/setpriv
++      - "--reuid=${SRK_UID:?}"
++      - "--regid=${SRK_GID:?}"
++      - "--groups=${SRK_GPU_GROUPS:?}"
++      - --inh-caps=+sys_nice,+ipc_lock,+net_admin
++      - --ambient-caps=+sys_nice,+ipc_lock,+net_admin
++      - --bounding-set=-setuid,-setgid,-setpcap
++      - /tini
++      - -v
++      - --
++      - /opt/oai-gnb/bin/entrypoint.sh
++    command: [/opt/oai-gnb/bin/nr-softmodem]
++    # The image's working directory is writable by root only. The gNB writes
++    # its statistics files to the working directory and reads the link
++    # adaptation tables relative to it.
++    working_dir: /tmp
++    environment:
++      HOME: /home/ubuntu
++      CUDA_MPS_PIPE_DIRECTORY: ${SRK_MPS_DIR:?}/pipe
++      CUDA_MPS_LOG_DIRECTORY: ${SRK_MPS_DIR:?}/log
++      CUDA_MPS_CLIENT_PRIORITY: "0"
++      CUDA_MPS_ACTIVE_THREAD_PERCENTAGE: "100"
++    volumes:
++      - "${SRK_MPS_DIR:?}:${SRK_MPS_DIR:?}"
++      - ../../plugins/link_adaptation/data/AWGN_results:/tmp/plugins/link_adaptation/data/AWGN_results:ro
++    # Hide the image's CUDA compatibility libcuda. It is newer than the host
++    # driver and cannot connect to the host's MPS server.
++    tmpfs:
++      - /usr/local/cuda-13.4/compat:ro
++  monitor_xapp:
++    environment:
++      PYTHONUNBUFFERED: "1"
++      # Refresh the GUI's MAC statistics every ~100 ms at 1 ms per callback.
++      SRK_MAC_REPORT_EVERY: "100"

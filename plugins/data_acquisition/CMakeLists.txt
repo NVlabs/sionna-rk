@@ -25,15 +25,14 @@ add_dependencies(nr-softmodem demapper_orig)
 add_dependencies(nr-uesoftmodem demapper_orig)
 add_dependencies(demapper_orig generate_T)
 
-# capture demapper
+# capture demapper, the default LLR functions are resolved from the softmodem at load time
 set(PHY_DEMAPPER_CAPTURE_SRC
-  ${OPENAIR1_DIR}/PHY/NR_TRANSPORT/nr_ulsch_llr_computation.c
   src/nr_demapper_capture.c
 )
 
 add_library(demapper_capture MODULE ${PHY_DEMAPPER_CAPTURE_SRC})
 target_include_directories(demapper_capture PRIVATE ${DEMAPPER_HEADERS_DIR})
-target_include_directories(demapper_capture PUBLIC ${OPENAIR1_DIR}/PHY/nr_phy_common/inc/)
+target_include_directories(demapper_capture PUBLIC ${OPENAIR1_DIR}/PHY/nr_phy_common/inc/ ${OPENAIR_DIR}/common)
 target_link_libraries(demapper_capture PRIVATE pthread)
 
 add_dependencies(nr-softmodem demapper_capture)

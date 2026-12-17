@@ -69,9 +69,6 @@ class TutorialManifest:
         if not self.name:
             errors.append("Tutorial name is required")
 
-        if not self.version:
-            errors.append("Tutorial version is required")
-
         if not self.description:
             errors.append("Tutorial description is required")
 
@@ -88,6 +85,7 @@ class TutorialRegistry:
     def __init__(self, tutorials_dir: Path):
         self.tutorials_dir = tutorials_dir
         self.tutorials: Dict[str, TutorialManifest] = {}
+        self.load_errors: Dict[str, List[str]] = {}
         self._discover_tutorials()
 
     def _discover_tutorials(self):
@@ -105,8 +103,16 @@ class TutorialRegistry:
 
             try:
                 manifest = TutorialManifest.load_from_file(manifest_path)
+                if manifest.name in self.tutorials:
+                    original_path = self.tutorials[manifest.name].path / 'tutorial.yaml'
+                    self.load_errors[subdir.name] = [
+                        f"Duplicate tutorial name '{manifest.name}' in {manifest_path}; "
+                        f"already defined in {original_path}"
+                    ]
+                    continue
                 self.tutorials[manifest.name] = manifest
             except Exception as e:
+                self.load_errors[subdir.name] = [str(e)]
                 print(f"Error loading manifest for {subdir.name}: {e}")
 
     def get_tutorial(self, name: str) -> Optional[TutorialManifest]:
@@ -122,13 +128,9 @@ class TutorialRegistry:
 
         return tutorials
 
-    def get_tutorials_by_category(self, category: str) -> List[TutorialManifest]:
-        """Get tutorials by category"""
-        return [t for t in self.tutorials.values() if t.category == category]
-
     def validate_all(self) -> Dict[str, List[str]]:
         """Validate all tutorial manifests"""
-        results = {}
+        results = dict(self.load_errors)
         for name, tutorial in self.tutorials.items():
             errors = tutorial.validate()
             if errors:

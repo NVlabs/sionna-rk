@@ -88,14 +88,14 @@ IPERF_OUT=""
 
 cleanup() {
     RET=$?
+    if [ $RET -ne 0 ]; then
+        echo "❌ Test failed."
+        docker logs oai-gnb --tail 50 2>&1 || true
+    fi
+
     echo "Cleaning up..."
     docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
     [ -n "$IPERF_OUT" ] && rm -f "$IPERF_OUT"
-
-    if [ $RET -ne 0 ]; then
-        echo "❌ Test failed."
-        docker logs oai-gnb --tail 50
-    fi
 }
 trap cleanup EXIT
 
@@ -103,9 +103,9 @@ trap cleanup EXIT
 docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
 
 # Enable Neural Receiver (TRT) with MCS limits (as per tutorial/env)
-# Using loader option: --loader.receiver.shlibversion _trt (matches CMake target receiver_trt)
+# Using loader option: --loader.receiver.shlibversion _neural_rx
 # And MCS limits to ensure 16-QAM usage (as per docs)
-export GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _trt --MACRLCs.[0].dl_max_mcs 10 --MACRLCs.[0].ul_max_mcs 10"
+export GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _neural_rx --MACRLCs.[0].dl_max_mcs 10 --MACRLCs.[0].ul_max_mcs 10"
 export GNB_THREAD_POOL="--thread-pool 1"
 
 # Start system
@@ -119,13 +119,18 @@ sleep 20
 # Doc says: "You must use a compatible gNB configuration, or re-export the model for a different number of PRBs. For example, use the provided config: GNB_CONFIG=../common/gnb.sa.band78.24prbs.conf"
 # So we MUST override GNB_CONFIG for this test.
 
-export GNB_CONFIG="../common/gnb.sa.band78.24prbs.conf"
+export GNB_CONFIG="${GNB_CONFIG:-../common/gnb.sa.band78.24prbs.conf}"
 
 docker compose --env-file "$ENV_FILE" up -d oai-gnb
-sleep 20
+for _ in {1..30}; do
+    docker logs oai-gnb 2>&1 \
+        | grep -q "Initialized TRT receiver" \
+        && break
+    sleep 2
+done
 
-# Verify Neural Receiver loaded
-if docker logs oai-gnb 2>&1 | grep -qE "Initializing TRT receiver|library libreceiver_trt.so successfully loaded"; then
+# Verify Neural Receiver loaded (the OAI loader does not log successful loads)
+if docker logs oai-gnb 2>&1 | grep -q "Initialized TRT receiver"; then
     echo "✅ Neural Receiver (TRT) loaded"
 else
     echo "❌ Neural Receiver (TRT) NOT loaded"
@@ -137,10 +142,15 @@ fi
 # We need to make sure UE uses matching config/params if necessary.
 # But 106PRB UE usually works with 24PRB gNB (it adapts).
 docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-sleep 20
 
-# Check UE IP
-UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || echo "")
+# Wait up to 60 seconds for UE attachment.
+UE_IP=""
+for _ in {1..30}; do
+    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+    [[ -n "$UE_IP" ]] && break
+    sleep 2
+done
+
 if [[ -z "$UE_IP" ]]; then
     echo "❌ UE has no IP"
     docker logs oai-nr-ue --tail 30
@@ -151,9 +161,10 @@ echo "✅ UE connected: $UE_IP"
 # Run iperf3 uplink test in background
 # Neural Receiver processes Uplink (PUSCH), so Uplink traffic is essential.
 IPERF_DURATION=15
+IPERF_BANDWIDTH="${IPERF_BANDWIDTH:-5M}"
 IPERF_OUT="$(mktemp -t iperf_out.XXXXXX)"
-echo "Running iperf3 test ($IPERF_DURATION s, 5M bandwidth)..."
-docker exec oai-nr-ue iperf3 -u -t $IPERF_DURATION -i 1 -b 5M -B 12.1.1.2 -c 192.168.72.135 > "$IPERF_OUT" 2>&1 &
+echo "Running iperf3 test ($IPERF_DURATION s, $IPERF_BANDWIDTH bandwidth)..."
+docker exec oai-nr-ue iperf3 -u -t $IPERF_DURATION -i 1 -b $IPERF_BANDWIDTH -B 12.1.1.2 -c 192.168.72.135 > "$IPERF_OUT" 2>&1 &
 IPERF_PID=$!
 
 # Check GPU load while iperf is running
@@ -189,7 +200,11 @@ for i in {1..5}; do
 done
 
 # Wait for iperf to finish
-wait $IPERF_PID || true
+if ! wait "$IPERF_PID"; then
+    cat "$IPERF_OUT"
+    echo "❌ iperf3 failed"
+    exit 1
+fi
 IPERF_OUTPUT=$(cat "$IPERF_OUT")
 echo "$IPERF_OUTPUT"
 
@@ -215,7 +230,8 @@ echo "✅ No TensorRT engine load errors"
 if echo "$IPERF_OUTPUT" | grep -q "sender"; then
     echo "✅ iperf3 traffic sent"
 else
-    echo "⚠️ iperf3 reported no data sent (or failed). Proceeding to check status logs."
+    echo "❌ iperf3 reported no data sent"
+    exit 1
 fi
 
 # 2. GPU Load
@@ -242,8 +258,8 @@ if docker logs oai-gnb 2>&1 | grep -q "PRBs / s"; then
     # Optional: Print the stats line
     docker logs oai-gnb 2>&1 | grep "PRBs / s" | tail -1
 else
-    echo "⚠️ Neural Receiver statistics NOT found in logs (maybe traffic wasn't high enough or logging disabled?)"
-    # Don't fail strictly if iperf passed, but warn.
+    echo "❌ Neural Receiver statistics not found in logs"
+    exit 1
 fi
 
 echo "✅ Neural Receiver Integration Test PASSED"

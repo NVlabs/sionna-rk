@@ -15,7 +15,7 @@ int32_t demapper_init( void );
 
 int32_t demapper_shutdown( void );
 
-int demapper_compute_llr( int32_t *rxdataF_comp,
+int demapper_compute_llr( c16_t *rxdataF_comp,
                           c16_t *ul_ch_mag,
                           c16_t *ul_ch_magb,
                           c16_t *ul_ch_magc,
@@ -23,21 +23,6 @@ int demapper_compute_llr( int32_t *rxdataF_comp,
                           uint32_t nb_re,
                           uint8_t  symbol,
                           uint8_t  mod_order );
-
-// Internal functions
-
-void capture_qpsk(
-    int32_t *rxdataF_comp,
-    int16_t *ulsch_llr,
-    uint32_t nb_re,
-    struct timespec *ts );
-
-void capture_qam16(
-    int32_t *rxdataF_comp,
-    c16_t *ul_ch_mag,
-    int16_t *ulsch_llr,
-    uint32_t nb_re,
-    struct timespec *ts );
 
 #endif // __NR_DEMAPPER_CAPTURE_H__
 

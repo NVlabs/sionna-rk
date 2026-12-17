@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
+import re
+
 import pytest
 import numpy as np
 
@@ -93,6 +95,68 @@ def test_init_shutdown(compiled_emulator, num_taps):
 
     result = compiled_emulator.shutdown()
     assert result == 0, f"Shutdown should return 0 on success for num_taps={num_taps}"
+
+
+@pytest.mark.parametrize("taps,first,other,offset", [
+    (48, 1112, 1096, -400),  # 51 PRBs, RX wraps across the frame boundary
+    (48, 1668, 1644, 0),     # 106 PRBs, input history wraps
+    (48, 91, 79, 33),        # partial final CUDA block
+    (7, 91, 79, -17),        # odd-tap generic path
+])
+def test_slot_matches_iq_reference(compiled_emulator, taps, first, other, offset):
+    rng = np.random.default_rng(42)
+    n = first + (NUM_SYMBOLS - 1) * other
+    frame = rng.integers(-2000, 2001, size=(n * 3, 2), dtype=np.int16)
+    delays = rng.integers(0, MAX_TAP_DELAY, (NUM_SYMBOLS, taps), dtype=np.uint16)
+    delays[:, :2] = [0, MAX_TAP_DELAY - 1]
+    # Binary fractions give an exact reference, including truncation toward zero.
+    coeff = rng.integers(-4, 5, (NUM_SYMBOLS, taps, 2)).astype(np.float32) / 64
+    x = frame[:, 0].astype(np.float32) + 1j * frame[:, 1]
+    expected = frame.copy()
+    for sym in range(NUM_SYMBOLS):
+        start = offset if sym == 0 else offset + first + (sym - 1) * other
+        idx = start + np.arange(first if sym == 0 else other)
+        samples = x[(idx[:, None] - delays[sym]) % len(frame)]
+        y = (samples * (coeff[sym, :, 0] + 1j * coeff[sym, :, 1])).sum(axis=1)
+        expected[idx % len(frame)] = np.column_stack((y.real, y.imag))
+
+    compiled_emulator.init(taps, NUM_SYMBOLS, 0.0, SIGMA_MAX)
+    try:
+        compiled_emulator.compute(frame, np.ones(NUM_SYMBOLS, np.float32),
+                                  coeff.reshape(-1, 2), delays.ravel(), n, len(frame),
+                                  first, other, offset)
+        np.testing.assert_array_equal(frame, expected)
+    finally:
+        compiled_emulator.shutdown()
+
+
+def test_slot_profile_is_opt_in(compiled_emulator, monkeypatch, capfd):
+    n = 15360
+    coeff = np.zeros((NUM_SYMBOLS, 48, 2), np.float32)
+    coeff[:, 0, 0] = 1
+    for enabled in ("1", "0"):
+        monkeypatch.setenv("SRK_CHN_EMU_PROFILE", enabled)
+        frame = np.ones((20 * n, 2), np.int16)
+        compiled_emulator.init(48, NUM_SYMBOLS, 0.0, SIGMA_MAX)
+        try:
+            for slot in range(5):
+                compiled_emulator.compute(
+                    frame, np.ones(NUM_SYMBOLS, np.float32), coeff.reshape(-1, 2),
+                    np.zeros(NUM_SYMBOLS * 48, np.uint16), n, len(frame), 1112, 1096, slot * n)
+            np.testing.assert_array_equal(frame, 1)
+        finally:
+            compiled_emulator.shutdown()
+        output = capfd.readouterr().err
+        if enabled == "0":
+            assert "chn_emu_profile" not in output
+            continue
+        assert "chn_emu_profile rx n=5" in output
+        for key in ("input", "gpu", "submit_wait", "output", "total"):
+            match = re.search(rf"{key}_us=([0-9./]+)", output)
+            assert match, output
+            values = [float(x) for x in match.group(1).split("/")]
+            assert len(values) == 4 and values == sorted(values)
+
 
 @pytest.mark.parametrize("num_taps", TAP_COUNTS_TO_TEST)
 def test_identity_channel(compiled_emulator, num_taps):

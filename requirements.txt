@@ -1,4 +1,4 @@
-sionna >= 2.0
+sionna >= 2.1
 torch >= 2.9
 numpy
 matplotlib
@@ -10,4 +10,5 @@ tensorrt
 nvidia-modelopt[onnx]
 pyzmq
 pyyaml
+mcp>=2
 sionna-rt-gui @ git+https://github.com/NVlabs/sionna-rt-gui.git@srk-channel-emulator

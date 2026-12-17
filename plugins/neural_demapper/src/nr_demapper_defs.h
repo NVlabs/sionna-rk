@@ -12,7 +12,7 @@ SPDX-License-Identifier: Apache-2.0
 typedef int32_t(demapper_initfunc_t)(void);
 typedef int32_t(demapper_shutdownfunc_t)(void);
 
-typedef int(demapper_compute_llrfunc_t)( int32_t *rxdataF_comp,
+typedef int(demapper_compute_llrfunc_t)( c16_t *rxdataF_comp,
                           c16_t *ul_ch_mag,
                           c16_t *ul_ch_magb,
                           c16_t *ul_ch_magc,

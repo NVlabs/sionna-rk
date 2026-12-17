@@ -29,8 +29,49 @@ LOG_OUT="$LOG_DIR/demapper_out.txt"
 
 echo "Demapper Capture Integration Test (config: $CONFIG_NAME)"
 
-# Ensure log directory and files exist with correct permissions
+# Back up existing captures before the test clears the fixed plugin paths.
 mkdir -p "$LOG_DIR"
+BACKUP_DIR="$(mktemp -d -t demapper_capture_backup.XXXXXX)"
+LOG_IN_EXISTED=false
+LOG_OUT_EXISTED=false
+
+if [[ -e "$LOG_IN" ]]; then
+    cp -a "$LOG_IN" "$BACKUP_DIR/demapper_in.txt"
+    LOG_IN_EXISTED=true
+fi
+
+if [[ -e "$LOG_OUT" ]]; then
+    cp -a "$LOG_OUT" "$BACKUP_DIR/demapper_out.txt"
+    LOG_OUT_EXISTED=true
+fi
+
+# Change to common config directory for docker-compose
+cd "$COMMON_CONFIG_DIR"
+
+cleanup() {
+    RET=$?
+    echo "Cleaning up..."
+    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
+
+    echo "Restoring capture logs..."
+    if $LOG_IN_EXISTED; then
+        cp -a "$BACKUP_DIR/demapper_in.txt" "$LOG_IN"
+    else
+        rm -f "$LOG_IN"
+    fi
+    if $LOG_OUT_EXISTED; then
+        cp -a "$BACKUP_DIR/demapper_out.txt" "$LOG_OUT"
+    else
+        rm -f "$LOG_OUT"
+    fi
+    rm -rf "$BACKUP_DIR"
+
+    trap - EXIT
+    exit "$RET"
+}
+trap cleanup EXIT
+
+# Ensure capture files exist with permissions required by the container.
 touch "$LOG_IN" "$LOG_OUT"
 chmod 666 "$LOG_IN" "$LOG_OUT"
 
@@ -44,27 +85,6 @@ if [ -s "$LOG_IN" ] || [ -s "$LOG_OUT" ]; then
     exit 1
 fi
 echo "✅ Log files cleared and empty"
-
-# Change to common config directory for docker-compose
-cd "$COMMON_CONFIG_DIR"
-
-cleanup() {
-    RET=$?
-    echo "Cleaning up..."
-    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
-
-    if [ $RET -eq 0 ]; then
-        # Reset log files after test
-        echo "Resetting log files..."
-        truncate -s 0 "$LOG_IN"
-        truncate -s 0 "$LOG_OUT"
-    else
-        echo "❌ Test failed. Log files preserved for inspection at:"
-        echo "  - $LOG_IN"
-        echo "  - $LOG_OUT"
-    fi
-}
-trap cleanup EXIT
 
 # Stop existing containers
 docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
@@ -83,10 +103,15 @@ sleep 15
 
 # Start UE and run traffic test
 docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-sleep 20
 
-# Check UE IP
-UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || echo "")
+# Wait up to 60 seconds for UE attachment.
+UE_IP=""
+for _ in {1..30}; do
+    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+    [[ -n "$UE_IP" ]] && break
+    sleep 2
+done
+
 if [[ -z "$UE_IP" ]]; then
     echo "❌ UE has no IP"
     docker logs oai-nr-ue --tail 30
@@ -97,14 +122,26 @@ echo "✅ UE connected: $UE_IP"
 # Run iperf3 uplink test
 echo "Running iperf3 test..."
 # Short run to generate traffic
-IPERF_OUTPUT=$(docker exec oai-nr-ue iperf3 -u -t 10 -i 1 -b 1M -B 12.1.1.2 -c 192.168.72.135 2>&1 || true)
+IPERF_STATUS=0
+IPERF_OUTPUT=$(docker exec oai-nr-ue iperf3 -u -t 10 -i 1 -b 1M -B "$UE_IP" -c 192.168.72.135 2>&1) \
+    || IPERF_STATUS=$?
 echo "$IPERF_OUTPUT"
 
-if echo "$IPERF_OUTPUT" | grep -q "sender"; then
+if [[ "$IPERF_STATUS" -eq 0 ]] && echo "$IPERF_OUTPUT" | grep -q "sender"; then
     echo "✅ iperf3 traffic sent"
 else
-    echo "⚠️ iperf3 reported no data sent (or failed), but checking logs for samples anyway..."
+    echo "❌ iperf3 failed (exit $IPERF_STATUS)"
+    docker logs oai-gnb --tail 80 2>&1 || true
+    docker logs oai-ext-dn --tail 30 2>&1 || true
+    exit 1
 fi
+
+if [ "$(docker inspect -f '{{.State.Running}}' oai-gnb 2>/dev/null)" != "true" ]; then
+    echo "❌ gNB is not running after traffic"
+    docker logs oai-gnb --tail 30
+    exit 1
+fi
+echo "✅ gNB still running"
 
 # Verify samples recorded in log files
 # We expect files to be non-empty and contain data lines
@@ -113,8 +150,8 @@ if [ ! -s "$LOG_IN" ] || [ ! -s "$LOG_OUT" ]; then
     exit 1
 fi
 
-# Check for specific content headers (QPSK or QAM16)
-if grep -qE "QPSK|QAM16" "$LOG_IN"; then
+# Check for a supported modulation header.
+if grep -qE "QPSK|QAM16|QAM64|QAM256" "$LOG_IN"; then
     echo "✅ Samples found in input log"
 else
     echo "❌ No modulation headers found in input log"
@@ -122,7 +159,7 @@ else
     exit 1
 fi
 
-if grep -qE "QPSK|QAM16" "$LOG_OUT"; then
+if grep -qE "QPSK|QAM16|QAM64|QAM256" "$LOG_OUT"; then
     echo "✅ Samples found in output log"
 else
     echo "❌ No modulation headers found in output log"

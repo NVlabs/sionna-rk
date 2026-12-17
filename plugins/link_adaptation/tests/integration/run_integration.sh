@@ -21,8 +21,10 @@ ENV_FILE="$CONFIGS_DIR/$CONFIG_NAME/.env"
 
 IPERF_DURATION=10
 IPERF_SERVER="192.168.72.135"
+STATS_FILE="$REPO_ROOT/plugins/link_adaptation/link_adaptation_stats_out.csv"
 
 LA_VARIANTS=(
+    "_orig"
     "_olla"
     "_mcs_hist_olla"
     "_log"
@@ -40,15 +42,15 @@ cd "$COMMON_CONFIG_DIR"
 
 cleanup() {
     RET=$?
-    echo "Cleaning up..."
-    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
-
     if [ $RET -ne 0 ]; then
         echo "--- oai-gnb (last 80 lines) ---"
         docker logs oai-gnb --tail 80 2>&1 || true
         echo "--- oai-nr-ue (last 30 lines) ---"
         docker logs oai-nr-ue --tail 30 2>&1 || true
     fi
+
+    echo "Cleaning up..."
+    docker compose --env-file "$ENV_FILE" down --remove-orphans 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -73,13 +75,24 @@ test_variant() {
     docker compose --env-file "$ENV_FILE" rm -f oai-nr-ue oai-gnb 2>/dev/null || true
     sleep 5
 
+    # Reset the generated output for every variant and allow the configured
+    # container user to open the bind-mounted file for writing.
+    rm -f "$STATS_FILE"
+    touch "$STATS_FILE"
+    chmod 666 "$STATS_FILE"
+
     # Start gNB with this LA variant
     export GNB_EXTRA_OPTIONS="--loader.link_adaptation.shlibversion ${variant}"
     docker compose --env-file "$ENV_FILE" up -d oai-gnb
-    sleep 15
+    for _ in {1..30}; do
+        docker logs oai-gnb 2>&1 \
+            | grep -qE "Initializing.*link adaptation" \
+            && break
+        sleep 2
+    done
 
-    # Verify the LA library was loaded (check for init message or loader message)
-    if docker logs oai-gnb 2>&1 | grep -qE "Initializing.*link adaptation|library ${lib_name} successfully loaded"; then
+    # Verify the LA library was loaded (the OAI loader does not log successful loads)
+    if docker logs oai-gnb 2>&1 | grep -qE "Initializing.*link adaptation"; then
         echo "  PASS: ${lib_name} loaded"
     else
         echo "  FAIL: ${lib_name} NOT loaded"
@@ -89,23 +102,22 @@ test_variant() {
 
     # Verify the BLER/SNR data tables loaded without errors.
     #
-    # The plugins fail gracefully on a missing or malformed data file: instead
-    # of crashing, they log an error and run in a degraded state. That means the
-    # gNB can stay up and pass the checks below even though link adaptation is
-    # effectively broken. Catch those data-load errors here so the test does NOT
-    # pass when the data files are missing or corrupt.
+    # A missing file leaves the plugin running with unusable fallback
+    # thresholds, while malformed input is rejected and can terminate the gNB.
+    # Catch both cases explicitly so neither can pass as a healthy plugin.
     #
     # Matched messages (all emitted from the plugin init/table loaders):
     #   "<func>: open <path>.csv: <reason>"  -> fopen() failure on a data table
     #   "BLER FILE ERROR ..."                -> malformed data table (rows/cols)
-    DATA_LOAD_ERRORS=$(docker logs oai-gnb 2>&1 \
-        | grep -iE "open[[:space:]].*\.csv:|BLER FILE ERROR" || true)
-    if [[ -n "$DATA_LOAD_ERRORS" ]]; then
-        echo "  FAIL: ${lib_name} reported data-table load errors:"
-        echo "$DATA_LOAD_ERRORS" | sed 's/^/        /'
+    #   "Could not open output log file ..." -> statistics output is unavailable
+    INIT_ERRORS=$(docker logs oai-gnb 2>&1 \
+        | grep -iE "open[[:space:]].*\.csv:|BLER FILE ERROR|Could not open output log file" || true)
+    if [[ -n "$INIT_ERRORS" ]]; then
+        echo "  FAIL: ${lib_name} reported initialization errors:"
+        echo "$INIT_ERRORS" | sed 's/^/        /'
         return 1
     fi
-    echo "  PASS: data tables loaded without errors"
+    echo "  PASS: data tables and statistics output initialized"
 
     # Verify gNB is still running
     if ! docker ps --format '{{.Names}}' | grep -q oai-gnb; then
@@ -116,11 +128,16 @@ test_variant() {
 
     # Start UE
     docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-    sleep 20
 
-    # Check UE attachment
-    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null \
-            | grep -oP 'inet \K[\d.]+' || echo "")
+    # Wait up to 60 seconds for UE attachment.
+    local UE_IP=""
+    for _ in {1..30}; do
+        UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null \
+                | grep -oP 'inet \K[\d.]+' || true)
+        [[ -n "$UE_IP" ]] && break
+        sleep 2
+    done
+
     if [[ -z "$UE_IP" ]]; then
         echo "  FAIL: UE has no IP"
         docker logs oai-nr-ue --tail 20
@@ -137,7 +154,44 @@ test_variant() {
         RECV=$(echo "$IPERF_OUTPUT" | grep "receiver" | awk '{print $5, $6}')
         echo "  PASS: iperf3 received $RECV"
     else
-        echo "  WARN: iperf3 reported no data (non-fatal)"
+        echo "  FAIL: iperf3 reported no received data"
+        echo "$IPERF_OUTPUT"
+        return 1
+    fi
+
+    # The _orig variant (OAI's default algorithm) writes no statistics file.
+    if [[ "$variant" == "_orig" ]]; then
+        for c in oai-gnb oai-nr-ue; do
+            if ! docker ps --format '{{.Names}}' | grep -q "$c"; then
+                echo "  FAIL: $c crashed during traffic"
+                return 1
+            fi
+        done
+        echo "  PASS: system stable after traffic"
+        return 0
+    fi
+
+    # The other variants log old/new MCS decisions. The basic _log variant has no
+    # RNTI column, so its MCS columns are shifted left by one.
+    local old_mcs_col=5
+    local new_mcs_col=6
+    if [[ "$variant" == "_log" ]]; then
+        old_mcs_col=4
+        new_mcs_col=5
+    fi
+
+    if [[ ! -s "$STATS_FILE" ]]; then
+        echo "  FAIL: no link-adaptation decisions were recorded"
+        return 1
+    fi
+
+    if awk -F, -v old_col="$old_mcs_col" -v new_col="$new_mcs_col" \
+        'NR > 1 && $old_col != $new_col { changed = 1 } END { exit(changed ? 0 : 1) }' \
+        "$STATS_FILE"; then
+        echo "  PASS: observed an MCS change"
+    else
+        echo "  FAIL: no MCS change was observed during traffic"
+        return 1
     fi
 
     # Verify both containers survived

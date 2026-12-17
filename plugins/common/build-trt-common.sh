@@ -38,14 +38,17 @@ resolve_trtexec() {
 #   * TensorRT <= 9  : major*1000  + minor*100 + patch  (e.g. 8.6.0.2 -> "8602")
 #   * TensorRT >= 10 : major*10000 + minor*100 + patch  (e.g. 11.1.0   -> "110100")
 # so the divisor depends on how many digits the packed value has.
+# The packed version is read from the banner trtexec prints when run without
+# arguments. `trtexec --version` is not usable: TensorRT 10 prints nothing and
+# TensorRT 11.5 prints only the dotted version (e.g. "11.5.0.63").
 trt_major_version() {
     if [ -z "$TRTEXEC" ]; then
         resolve_trtexec || return 1
     fi
     local version
-    version=$("$TRTEXEC" --version 2>/dev/null | grep -oP 'TensorRT v\K[0-9]+' | head -n1)
+    version=$("$TRTEXEC" 2>/dev/null | grep -oP 'TensorRT v\K[0-9]+' | head -n1)
     if [ -z "$version" ]; then
-        echo "ERROR: could not parse TensorRT version from '$TRTEXEC --version'" >&2
+        echo "ERROR: could not parse TensorRT version from '$TRTEXEC'" >&2
         return 1
     fi
     # The old encoding tops out at 9999 (9.9.99) and the new encoding starts at
@@ -61,32 +64,60 @@ trt_major_version() {
 }
 
 # Make sure ModelOpt is importable for the v11 plan build. Prefer an already
-# active environment, otherwise activate one of the repository virtual
-# environments (env/ created by configure-system, or a local .env/).
+# active environment, otherwise activate env/ created by configure-system.
 activate_build_venv() {
     # Already importable (e.g. the user pre-activated a virtual environment).
     if python3 -c "import modelopt" >/dev/null 2>&1; then
+        echo "Using ModelOpt from $(command -v python3)"
         return 0
     fi
 
-    local venv
-    for venv in env .env; do
-        local venv_activate="${SRK_REPO_ROOT}/${venv}/bin/activate"
-        [ -f "$venv_activate" ] || continue
-        # Only adopt the venv if it actually provides modelopt.
-        if ( # shellcheck disable=SC1090
-             source "$venv_activate" && python3 -c "import modelopt" ) >/dev/null 2>&1; then
-            echo "Activating virtual environment: ${SRK_REPO_ROOT}/${venv}"
-            # shellcheck disable=SC1090
-            source "$venv_activate"
-            return 0
-        fi
-    done
+    local venv="${SRK_REPO_ROOT}/env"
+    # Only adopt the venv if it actually provides modelopt.
+    if [ -f "$venv/bin/activate" ] && ( # shellcheck disable=SC1091
+         source "$venv/bin/activate" && python3 -c "import modelopt" ) >/dev/null 2>&1; then
+        echo "Activating virtual environment: $venv"
+        # shellcheck disable=SC1091
+        source "$venv/bin/activate"
+        return 0
+    fi
 
     echo "ERROR: the 'modelopt' Python package is required to build TensorRT v11 plans" >&2
-    echo "       Install it with 'pip install nvidia-modelopt[onnx]' (it is included in" >&2
-    echo "       requirements.txt and installed by scripts/configure-system.dgx-spark.sh)." >&2
+    if [ -f "$venv/bin/activate" ]; then
+        echo "       $venv exists but does not provide modelopt; install it with:" >&2
+        echo "       $venv/bin/python -m pip install 'nvidia-modelopt[onnx]'" >&2
+    else
+        echo "       No virtual environment found in $venv." >&2
+        echo "       Run scripts/configure-system.sh, or install it with" >&2
+        echo "       'pip install nvidia-modelopt[onnx]'." >&2
+    fi
     return 1
+}
+
+# Decide whether the FP16 conversion can be skipped.
+# Usage: reuse_fp16_onnx <input.onnx> <output.fp16.onnx>
+# Returns 1 if ModelOpt is available: the caller converts the model.
+# Returns 0 if ModelOpt is not available but an up-to-date FP16 ONNX exists.
+# This is the case in the build container: the FP16 ONNX does not depend on
+# the platform, so the one written by the host build is reused and only the
+# host needs ModelOpt. Exits if neither is available.
+reuse_fp16_onnx() {
+    local in_onnx="$1" out_onnx="$2" err
+    err=$(mktemp)
+    if activate_build_venv 2>"$err"; then
+        rm -f "$err"
+        return 1
+    fi
+    if [ -f "$out_onnx" ] && [ ! "$in_onnx" -nt "$out_onnx" ]; then
+        rm -f "$err"
+        echo "ModelOpt is not available here: reusing ${out_onnx}"
+        return 0
+    fi
+    cat "$err" >&2
+    rm -f "$err"
+    echo "       Alternatively, run the host build first: it writes ${out_onnx}," >&2
+    echo "       which this build reuses." >&2
+    exit 1
 }
 
 # Convert an ONNX model to FP16 using ModelOpt autocast.

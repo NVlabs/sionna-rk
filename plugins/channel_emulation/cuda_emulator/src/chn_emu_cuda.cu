@@ -10,12 +10,15 @@ SPDX-License-Identifier: Apache-2.0
 #include <unistd.h>
 #include <time.h>
 #include <cassert>
+#include <cstdlib>
+#include <pthread.h>
 
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cuComplex.h>
 
 #include "chn_emu_cuda.h"
+#include "slot_profile.h"
 
 // --- CUDA/cuBLAS Error Checking Macro ---
 #define CHECK_CUDA(call) do { \
@@ -31,29 +34,6 @@ SPDX-License-Identifier: Apache-2.0
 #endif
 
 #define TIMESTAMP_CLOCK_SOURCE CLOCK_MONOTONIC
-
-//#define PRINT_TIMES
-
-#ifdef PRINT_TIMES
-struct TimeMeasurements {
-    unsigned long long avg_ns;
-    unsigned long long max_ns;
-    size_t count;
-};
-static __thread struct TimeMeasurements input_copy_time = {};
-static __thread struct TimeMeasurements output_copy_time = {};
-static __thread struct TimeMeasurements compute_time = {};
-
-static unsigned add_measurement(struct TimeMeasurements* time, unsigned long long time_ns, size_t max_samples) {
-    size_t samples = ++time->count;
-    if (samples > max_samples)
-        samples = max_samples;
-    time->avg_ns = (unsigned long long)((long long)time->avg_ns + (long long)(time_ns - time->avg_ns) / (int) samples);
-    if (time_ns > time->max_ns)
-        time->max_ns = time_ns;
-    return time->count;
-}
-#endif
 
 static int g_num_taps = 0; // Number of taps per CIR
 static int g_num_symbols_per_slot = 0; // Number of OFDM symbols per slot
@@ -72,19 +52,39 @@ struct ThreadContext {
     short2 *x = NULL;
 
     // Channel outputs
-    cuComplex *y = NULL;
-    cuComplex *host_y = NULL;
+    short2 *y = NULL;
+    short2 *host_y = NULL;
 
     // Storage for the channel impulse response on the device
     void *cir = NULL;
 
+    SlotProfile *profile = nullptr;
+    cudaEvent_t start_event = nullptr, end_event = nullptr;
+
     // list of thread contexts for shutdown
     ThreadContext* next_initialized_context = nullptr;
 };
-static __thread ThreadContext* thread_context = { }; // note: for now, single-threaded
+static __thread ThreadContext* thread_context = nullptr;
 
-static ThreadContext* initialized_thread_contexts = nullptr;
+static std::atomic<ThreadContext*> initialized_thread_contexts{nullptr};
 static struct timespec ts_init_complete;
+
+// Opt in with SRK_CHN_EMU_PROFILE=1. No event recording or reporting thread
+// in normal operation. Contexts remain alive until the reporter has joined.
+static std::atomic<bool> profiling{false};
+static pthread_t reporter;
+
+static void *report_profiles(void *) {
+    sched_param param{};
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &param);
+    while (profiling.load()) {
+        usleep(50000);
+        for (auto *ctx = initialized_thread_contexts.load(); ctx; ctx = ctx->next_initialized_context) {
+            if (ctx->profile) ctx->profile->report(false);
+        }
+    }
+    return nullptr;
+}
 
 // Pool of noise samples to add to the signal
 static cuComplex *noise_pool = NULL;
@@ -131,9 +131,9 @@ int32_t chn_emu_cuda_init_thread(void)
     cudaStreamSetAttribute(context.stream, cudaStreamAttributeSynchronizationPolicy, &attr);
 
     // Allocate pinned memory for the channel outputs on the host
-    CHECK_CUDA(cudaMallocStaging(&context.y, MAX_SAMPLES_PER_SLOT * sizeof(cuComplex), cudaHostAllocMapped));
+    CHECK_CUDA(cudaMallocStaging(&context.y, MAX_SAMPLES_PER_SLOT * sizeof(short2), cudaHostAllocMapped));
 #ifndef USE_SHARED_MEMORY
-    context.host_y = (cuComplex*) malloc(MAX_SAMPLES_PER_SLOT * sizeof(cuComplex));
+    context.host_y = (short2*) malloc(MAX_SAMPLES_PER_SLOT * sizeof(short2));
 #endif
 
     // Allocate memory for the channel inputs on the device
@@ -143,9 +143,14 @@ int32_t chn_emu_cuda_init_thread(void)
 
     CHECK_CUDA(cudaMallocStaging(&context.cir, g_num_symbols_per_slot * g_cir_entry_size_bytes, cudaHostAllocMapped | cudaHostAllocWriteCombined));
 
-    // keep track of active thread contexts for shutdown
-    ThreadContext* self = &context;
-    __atomic_exchange(&initialized_thread_contexts, &self, &self->next_initialized_context, __ATOMIC_ACQ_REL);
+    if (profiling.load()) {
+        context.profile = new SlotProfile{};
+        CHECK_CUDA(cudaEventCreate(&context.start_event));
+        CHECK_CUDA(cudaEventCreate(&context.end_event));
+    }
+    // Publish only after both the context and its list link are initialized.
+    context.next_initialized_context = initialized_thread_contexts.load();
+    while (!initialized_thread_contexts.compare_exchange_weak(context.next_initialized_context, &context)) {}
 
     return 0;
 }
@@ -184,6 +189,14 @@ int32_t chn_emu_cuda_init(int num_taps, int num_symbols_per_slot, float sigma_sc
     free(h_noise_pool);
     h_noise_pool = NULL;
 
+    const char *profile = std::getenv("SRK_CHN_EMU_PROFILE");
+    if (profile && strcmp(profile, "1") == 0) {
+        profiling.store(true);
+        if (pthread_create(&reporter, nullptr, report_profiles, nullptr) != 0) {
+            profiling.store(false);
+            fprintf(stderr, "Could not start channel emulator profiler\n");
+        }
+    }
     int result = chn_emu_cuda_init_thread();
 
     clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_init_complete );
@@ -194,22 +207,27 @@ int32_t chn_emu_cuda_shutdown(void)
 {
     cudaDeviceSynchronize();
 
-    ThreadContext* active_context = nullptr;
-    __atomic_exchange(&initialized_thread_contexts, &active_context, &active_context, __ATOMIC_ACQ_REL);
-    while (active_context) {
-        ThreadContext& context = *active_context;
-
-        if (active_context->stream)
-            cudaStreamDestroy(active_context->stream);
+    if (profiling.exchange(false))
+        pthread_join(reporter, nullptr);
+    auto *context = initialized_thread_contexts.exchange(nullptr);
+    while (context) {
+        auto *next = context->next_initialized_context;
+        if (context->profile) {
+            context->profile->report(true);
+            delete context->profile;
+            cudaEventDestroy(context->start_event);
+            cudaEventDestroy(context->end_event);
+        }
+        if (context->stream)
+            cudaStreamDestroy(context->stream);
 
         // Free the shared and host memory
-        CHECK_CUDA(cudaFreeStaging(context.x));
-        CHECK_CUDA(cudaFreeStaging(context.y));
-        CHECK_CUDA(cudaFreeStaging(context.cir));
-
-        free(context.host_y);
-
-        active_context = active_context->next_initialized_context;
+        CHECK_CUDA(cudaFreeStaging(context->x));
+        CHECK_CUDA(cudaFreeStaging(context->y));
+        CHECK_CUDA(cudaFreeStaging(context->cir));
+        free(context->host_y);
+        delete context;
+        context = next;
     }
     thread_context = nullptr;
 
@@ -220,117 +238,62 @@ int32_t chn_emu_cuda_shutdown(void)
     return 0;
 }
 
-//#define TAP_KERNEL_BLOCK 32
-//#define UNROLL_TAPS 16
-#define TAP_KERNEL_BLOCK 256
-#define UNROLL_TAPS 1
+constexpr int TAP_KERNEL_BLOCK = 256;
 
- __global__ void tapped_delay_line_kernel(cuComplex* y,
-                                          const short2* x,
-                                          const void* cir,
-                                          int samples_per_slot,
-                                          int num_taps,
-                                          int num_symbols_per_slot,
-                                          int samples_first_symbol,
-                                          int samples_other_symbols,
-                                          float sigma_scaling,
-                                          float sigma_max,
-                                          int cir_entry_size_bytes) {
+__device__ inline short2 pack_iq(cuComplex v) {
+    // Match the original host conversion: truncate toward zero, not nearest.
+    return make_short2(__float2int_rz(v.x), __float2int_rz(v.y));
+}
 
-    // Calculate the global thread index 'n'
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
-
-#if UNROLL_TAPS > 1
-    __shared__ float res_local[TAP_KERNEL_BLOCK][UNROLL_TAPS+1];
-    __shared__ float ims_local[TAP_KERNEL_BLOCK][UNROLL_TAPS+1];
-    res_local[threadIdx.x][threadIdx.y] = 0.0f;
-    ims_local[threadIdx.x][threadIdx.y] = 0.0f;
-#endif
-
-    const float *norm; // initialized in the loop below
-    // Boundary check: ensure the thread is within the bounds of the output vector
-    if (s < samples_per_slot) {
-        cuComplex sum = make_cuComplex(0.0f, 0.0f);
-
-        // Compute the indices offset to gather the CIR taps and the noise std
-        // for the OFDM symbol
-        int cir_index_offset = 0;
-        int symbol_max_samples = samples_first_symbol;
-        for (int i = 0; i < num_symbols_per_slot; i++) {
-            if (s < symbol_max_samples) {
-                break;
-            } else {
-                cir_index_offset += cir_entry_size_bytes;
-                symbol_max_samples += samples_other_symbols;
-            }
-        }
-
-        // Create pointers for norm, taps, and tap indices using cir_entry_size_bytes from cir
-        const uint8_t* cir_base_ptr = reinterpret_cast<const uint8_t*>(cir) + cir_index_offset;
-
-        norm = reinterpret_cast<const float*>(cir_base_ptr);
-        const float* taps_coeff = reinterpret_cast<const float*>(cir_base_ptr + sizeof(float));
-        const uint16_t* taps_indices = reinterpret_cast<const uint16_t*>(cir_base_ptr + sizeof(float) + num_taps * sizeof(float) * 2);
-
-        for (int l = threadIdx.y; l < num_taps; l += UNROLL_TAPS) {
-
-            if (taps_indices[l] >= MAX_TAP_DELAY) {
-                // This should not happen.
-                // We ignore tap delays that are greater than MAX_TAP_DELAY.
-                return;
-            }
-
-            // Calculate the source index into the input signal 'x'
-            int s_ind = s - taps_indices[l] + MAX_TAP_DELAY - 1;
-
-            // Read h_l (complex tap coefficient as interleaved real/imag) and x_{n-t[l]}
-            cuComplex h_val = make_cuComplex(taps_coeff[l * 2], taps_coeff[l * 2 + 1]);
-            cuComplex x_val = make_cuComplex((float)x[s_ind].x, (float)x[s_ind].y);
-
-            // Perform the complex multiplication: h_l * x_{n-t[l]}
-            cuComplex product = cuCmulf(h_val, x_val);
-
-            // Add the product to the running sum
-            sum = cuCaddf(sum, product);
-        }
-
-#if UNROLL_TAPS > 1
-	res_local[threadIdx.x][threadIdx.y] = sum.x;
-	ims_local[threadIdx.x][threadIdx.y] = sum.y;
+template<int FixedTaps>
+__global__ void tapped_delay_line_kernel(short2 *__restrict__ y,
+                                         const short2 *__restrict__ x,
+                                         const cuComplex *__restrict__ noise,
+                                         const void *__restrict__ cir,
+                                         int samples_per_slot, int num_taps,
+                                         int samples_first_symbol, int samples_other_symbols,
+                                         float sigma_scaling, float sigma_max,
+                                         int cir_entry_size_bytes) {
+    constexpr int history = MAX_TAP_DELAY - 1;
+    const int base = blockIdx.x * TAP_KERNEL_BLOCK;
+    const int s = base + threadIdx.x;
+    const int taps = FixedTaps ? FixedTaps : num_taps;
+    const short2 *input = x;
+    int index = s + history;
+    __shared__ short2 tile[TAP_KERNEL_BLOCK + history];
+    if (FixedTaps) {
+        // Adjacent outputs share almost all their inputs. Load the tile and
+        // its history once, including for a partially filled final block.
+        const int count = min(TAP_KERNEL_BLOCK, samples_per_slot - base) + history;
+        for (int i = threadIdx.x; i < count; i += TAP_KERNEL_BLOCK)
+            tile[i] = x[base + i];
+        __syncthreads();
+        input = tile;
+        index -= base;
     }
+    if (s >= samples_per_slot) return;
 
-    __syncthreads();
-
-    for (int i = threadIdx.y; i < TAP_KERNEL_BLOCK; i += UNROLL_TAPS) {
-        float im_sum = 0.0f, re_sum = 0.0f;
-        if (threadIdx.x < UNROLL_TAPS) {
-            re_sum = res_local[i][threadIdx.x];
-            im_sum = ims_local[i][threadIdx.x];
+    const int symbol = s < samples_first_symbol ? 0 : 1 + (s - samples_first_symbol) / samples_other_symbols;
+    const auto *entry = static_cast<const uint8_t *>(cir) + symbol * cir_entry_size_bytes;
+    const auto *norm = reinterpret_cast<const float *>(entry);
+    const auto *coeff = norm + 1;
+    const auto *delays = reinterpret_cast<const uint16_t *>(coeff + 2 * taps);
+    cuComplex sum = make_cuComplex(0.f, 0.f);
+    #pragma unroll 4
+    for (int l = 0; l < taps; ++l) {
+        const int delay = delays[l];
+        if (delay >= MAX_TAP_DELAY) {
+            // The original prefilled output contained unscaled noise here.
+            y[s] = pack_iq(noise[s]);
+            return;
         }
-        re_sum += __shfl_xor_sync(0xffffffff, re_sum, 1); // xxyyzzww
-        im_sum += __shfl_xor_sync(0xffffffff, im_sum, 1); // xxyyzzww
-        re_sum += __shfl_xor_sync(0xffffffff, re_sum, 2); // xxxxyyyy
-        im_sum += __shfl_xor_sync(0xffffffff, im_sum, 2); // xxxxyyyy
-        re_sum += __shfl_xor_sync(0xffffffff, re_sum, 4); // xxxxxxxx
-        im_sum += __shfl_xor_sync(0xffffffff, im_sum, 4); // xxxxxxxx
-        re_sum += __shfl_xor_sync(0xffffffff, re_sum, 8); // xxxxxxxx...
-        im_sum += __shfl_xor_sync(0xffffffff, im_sum, 8); // xxxxxxxx...
-	if (threadIdx.x == 0) {
-            res_local[i][0] = re_sum;
-            ims_local[i][0] = im_sum;
-	}
+        const short2 v = input[index - delay];
+        const cuComplex h = make_cuComplex(coeff[2*l], coeff[2*l + 1]);
+        sum = cuCaddf(sum, cuCmulf(h, make_cuComplex(v.x, v.y)));
     }
-
-    __syncthreads();
-
-    if (s < samples_per_slot && threadIdx.y == 0) {
-        cuComplex sum = make_cuComplex(res_local[threadIdx.x][0], ims_local[threadIdx.x][0]);
-#endif
-        // Write the final computed value to the output vector
-        float noise_std = sigma_scaling/norm[0] > sigma_max ? sigma_max : sigma_scaling/norm[0];
-        cuComplex noise_std_cpx = make_cuComplex(noise_std, 0.0f);
-        y[s] = cuCaddf(cuCmulf(y[s], noise_std_cpx), sum);
-    }
+    const float sigma = sigma_scaling / *norm;
+    const float noise_std = sigma > sigma_max ? sigma_max : sigma;
+    y[s] = pack_iq(cuCaddf(cuCmulf(noise[s], make_cuComplex(noise_std, 0.f)), sum));
 }
 
 #ifdef USE_SHARED_MEMORY
@@ -352,17 +315,10 @@ void chn_emu_cuda_compute(void *data,
 {
     assert(samples_per_slot <= MAX_SAMPLES_PER_SLOT);
 
-    struct timespec ts_begin;
-#ifdef PRINT_TIMES
-    struct timespec ts_cursor, ts_end;
-    unsigned long long time_ns;
-    size_t message_count;
-
-#endif
-    clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_begin );
+    const uint64_t begin = SlotProfile::now_ns();
 #ifndef ENABLE_NANOBIND
     // time backoff until system runs stably (disabled for Python testing)
-    if (ts_init_complete.tv_sec + 10 > ts_begin.tv_sec)
+    if (static_cast<uint64_t>(ts_init_complete.tv_sec + 10) > begin / 1000000000)
         return;
 #endif
 
@@ -371,25 +327,12 @@ void chn_emu_cuda_compute(void *data,
     if (!thread_context) chn_emu_cuda_init_thread(); // note: currently no way to initialize L1 threads calling in
     ThreadContext& context = *thread_context;
     cudaStream_t cuda_stream = context.stream;
-    short2 *d_x = NULL;
-    cuComplex *h_y = NULL;
-    cuComplex *d_y = NULL;
+    short2 *d_x = context.x;
 
-    /*if (strcmp(direction, "rx") == 0)*/ {
-        h_y = d_y = context.y;
-        d_x = context.x;
-#ifndef USE_SHARED_MEMORY
-	h_y = context.host_y;
-#endif
-    }
-
-    // Copy to the device
-
-    // y is prefilled with noise, and the result of the convolution is added to it
-    // Randomly select noise samples
+    // Read the same noise window directly in the kernel instead of first
+    // copying a slot of float2 samples into the output buffer.
     unsigned int noise_offset = __atomic_fetch_add(&noise_idx, 1, __ATOMIC_RELAXED);
     noise_offset = (noise_offset * 5237U) % (NOISE_POOL_SIZE - samples_per_slot);
-    CHECK_CUDA(cudaMemcpyAsync(d_y, noise_pool + noise_offset, samples_per_slot * sizeof(cuComplex), cudaMemcpyDeviceToDevice, cuda_stream));
 
     hostMemcpy(context.cir, cir, g_num_symbols_per_slot * g_cir_entry_size_bytes, cudaMemcpyHostToDevice, cuda_stream);
 
@@ -407,96 +350,52 @@ void chn_emu_cuda_compute(void *data,
         hostMemcpy(d_x + first_part_size, data_as_short2, second_part_size * sizeof(short2), cudaMemcpyHostToDevice, cuda_stream);
    }
 
-#ifdef PRINT_TIMES
-    clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_cursor );
-
-    time_ns = ts_cursor.tv_nsec - ts_begin.tv_nsec + 1000000000ll * (ts_cursor.tv_sec - ts_begin.tv_sec);
-    message_count = add_measurement(&input_copy_time, time_ns, 500);
-    if (message_count % 500 == 0) {
-      time_ns = input_copy_time.avg_ns;
-      printf("Input copy time: %llu us %llu ns\n", time_ns / 1000, time_ns - time_ns / 1000 * 1000);
-      fflush(stdout);
+    uint64_t submitted = 0;
+    if (context.profile) {
+        submitted = SlotProfile::now_ns();
+        CHECK_CUDA(cudaEventRecord(context.start_event, cuda_stream));
     }
-#endif
 
-    // Computes the convolution using matrix-vector multiplication
-    // Use 256 threads per block as a general-purpose choice
-    const dim3 block_size = { TAP_KERNEL_BLOCK, UNROLL_TAPS, 1 };
-    // Calculate grid size to cover all samples_per_slot output samples
-    const int grid_size = (samples_per_slot + block_size.x - 1) / block_size.x;
-    tapped_delay_line_kernel<<<grid_size, block_size, 0, cuda_stream>>>(d_y, d_x, context.cir,
-        samples_per_slot, g_num_taps, g_num_symbols_per_slot, samples_first_symbol, samples_other_symbols,
+    const int grid_size = (samples_per_slot + TAP_KERNEL_BLOCK - 1) / TAP_KERNEL_BLOCK;
+    auto kernel = g_num_taps == 48 ? tapped_delay_line_kernel<48> : tapped_delay_line_kernel<0>;
+    kernel<<<grid_size, TAP_KERNEL_BLOCK, 0, cuda_stream>>>(context.y, d_x, noise_pool + noise_offset,
+        context.cir, samples_per_slot, g_num_taps, samples_first_symbol, samples_other_symbols,
         g_sigma_scaling, g_sigma_max, g_cir_entry_size_bytes);
     // Check for any errors launched by the kernel
     CHECK_CUDA(cudaGetLastError());
+    if (context.profile)
+        CHECK_CUDA(cudaEventRecord(context.end_event, cuda_stream));
 
-#ifndef USE_SHARED_MEMORY
-    CHECK_CUDA(cudaMemcpyAsync(h_y, d_y, samples_per_slot * sizeof(cuComplex), cudaMemcpyDeviceToHost, cuda_stream));
+#ifdef USE_SHARED_MEMORY
+    const short2 *h_y = context.y;
+#else
+    short2 *h_y = context.host_y;
+    CHECK_CUDA(cudaMemcpyAsync(h_y, context.y, samples_per_slot * sizeof(short2), cudaMemcpyDeviceToHost, cuda_stream));
 #endif
 
-    // Synchronize to ensure the cuBLAS operation is complete
+    // RX and TX both need the processed slot before returning to the radio.
     CHECK_CUDA(cudaStreamSynchronize(cuda_stream));
+    const uint64_t ready = context.profile ? SlotProfile::now_ns() : 0;
 
-#ifdef PRINT_TIMES
-    clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_cursor );
-#endif
-
-#ifdef PRINT_TIMES
-    clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_end );
-
-    time_ns = ts_end.tv_nsec - ts_cursor.tv_nsec + 1000000000ll * (ts_end.tv_sec - ts_cursor.tv_sec);
-    message_count = add_measurement(&output_copy_time, time_ns, 500);
-    if (message_count % 500 == 0) {
-      time_ns = output_copy_time.avg_ns;
-      printf("Output copy time: %llu us %llu ns\n", time_ns / 1000, time_ns - time_ns / 1000 * 1000);
-      fflush(stdout);
-    }
-#endif
-
-    // Writes the channel output back to the circular buffer data
-    //
-    // The buffer wraps around if the end of the buffer is before the start of the buffer.
-    // This is handled by copying in two parts.
-    // NOTE: memcpy is not used as casting to int16_t is required.
+    // Packed IQ is ready to copy, including a slot spanning the frame boundary.
     const int start_sample_y = (data_offset + samples_per_frame) % samples_per_frame;
-    const int first_part_size = samples_per_frame - start_sample_y;
-    if (first_part_size < samples_per_slot) {
-      // Buffer wraps around - copy in two parts
-      // Copy first part (from start_sample_y to end of frame)
-      int i = start_sample_y;
-      for (int j = 0; j < first_part_size; j++) {
-        data_as_short2[i].x = (int16_t)(h_y[j].x);
-        data_as_short2[i].y = (int16_t)(h_y[j].y);
-        i++;
-      }
-      // Copy second part (from beginning of frame)
-      i = 0;
-      for (int j = first_part_size; j < samples_per_slot; j++) {
-        data_as_short2[i].x = (int16_t)(h_y[j].x);
-        data_as_short2[i].y = (int16_t)(h_y[j].y);
-        i++;
-      }
-    }
-    else {
-      int i = start_sample_y;
-      for (int j = 0; j < samples_per_slot; j++) {
-        data_as_short2[i].x = (int16_t)(h_y[j].x);
-        data_as_short2[i].y = (int16_t)(h_y[j].y);
-        i++;
-      }
-    }
+    const int first = std::min(samples_per_slot, samples_per_frame - start_sample_y);
+    memcpy(data_as_short2 + start_sample_y, h_y, first * sizeof(short2));
+    if (first < samples_per_slot)
+        memcpy(data_as_short2, h_y + first, (samples_per_slot - first) * sizeof(short2));
 
-#ifdef PRINT_TIMES
-    clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_end );
-
-    time_ns = ts_end.tv_nsec - ts_begin.tv_nsec + 1000000000ll * (ts_end.tv_sec - ts_begin.tv_sec);
-    message_count = add_measurement(&compute_time, time_ns, 500);
-    if (message_count % 500 == 0) {
-      time_ns = compute_time.avg_ns;
-      printf("CUDA sync runtime: %llu us %llu ns\n", time_ns / 1000, time_ns - time_ns / 1000 * 1000);
-      fflush(stdout);
+    if (context.profile) {
+        const uint64_t done = SlotProfile::now_ns();
+        float elapsed_ms;
+        CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, context.start_event, context.end_event));
+        const float gpu_us = elapsed_ms * 1000.f;
+        // Residual includes submission, queueing and host wakeup. It is not
+        // pure scheduling time: GPU events can also span context switches.
+        const float residual = std::max(0.f, (ready - submitted) * .001f - gpu_us);
+        context.profile->record({(submitted - begin) * .001f, gpu_us, residual,
+                                 (done - ready) * .001f, (done - begin) * .001f,
+                                 strcmp(direction, "tx") == 0});
     }
-#endif
 }
 
 #ifdef ENABLE_NANOBIND

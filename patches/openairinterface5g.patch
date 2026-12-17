@@ -1,21 +1,21 @@
 diff --git a/.gitignore b/.gitignore
-index d1c6979e76..846a6b66ce 100644
+index c8765b72db..650299f963 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -25,3 +25,7 @@ nfapi_nr_interface_scf
- *.log
+@@ -35,3 +35,7 @@ nfapi_nr_interface_scf
  *.out
+ *.m
  CMakeUserPresets.json
 +tutorials/
 +
 +# Generated files
 +host_product_family
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index a71b1c3ea2..e721041ce5 100644
+index 6321c2c720..13b6ec4bec 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2142,6 +2142,16 @@ endif (${T_TRACER})
- include(${OPENAIR1_DIR}/PHY/CODING/nrLDPC_decoder/nrLDPC_tools/CMakeLists.txt)
+@@ -2155,6 +2155,16 @@ if (${T_TRACER})
+ endif (${T_TRACER})
  
  set(ENABLE_TESTS OFF CACHE STRING "Activate build of tests")
 +set(ENABLE_PLUGINS ON CACHE STRING "Activate build of plugins")
@@ -31,31 +31,19 @@ index a71b1c3ea2..e721041ce5 100644
  set_property(CACHE ENABLE_TESTS PROPERTY TYPE BOOL)
  set(ENABLE_PHYSIM_TESTS OFF CACHE STRING "Activate build of physim tests")
  set_property(CACHE ENABLE_PHYSIM_TESTS PROPERTY TYPE BOOL)
-@@ -2187,3 +2197,6 @@ add_subdirectory(openair2)
- add_subdirectory(openair3)
- add_subdirectory(radio)
- add_subdirectory(tests)
+@@ -2216,3 +2226,7 @@ endif()
+ if(PACKAGING_LTE OR PACKAGING_NR OR PACKAGING_COMMON OR PACKAGING_USRP OR PACKAGING_PHYSIM)
+   include("tools/packages/packages.cmake")
+ endif()
++
 +if (ENABLE_PLUGINS)
 +  add_subdirectory(plugins)
 +endif ()
-diff --git a/common/utils/actor/actor.h b/common/utils/actor/actor.h
-index 023533d2d7..c6be9b1d1f 100644
---- a/common/utils/actor/actor.h
-+++ b/common/utils/actor/actor.h
-@@ -21,7 +21,7 @@
- 
- #ifndef ACTOR_H
- #define ACTOR_H
--#include "notified_fifo.h"
-+#include "../threadPool/notified_fifo.h"
- 
- #define INIT_ACTOR(ptr, name, core_affinity) init_actor((Actor_t *)ptr, name, core_affinity);
- 
 diff --git a/common/utils/load_module_shlib.c b/common/utils/load_module_shlib.c
-index 825012ce6a..c8f8834b76 100644
+index 9e0313ccef..23119d58e4 100644
 --- a/common/utils/load_module_shlib.c
 +++ b/common/utils/load_module_shlib.c
-@@ -202,7 +202,10 @@ int load_module_version_shlib(char *modname, char *version, loader_shlibfunc_t *
+@@ -178,7 +178,10 @@ int load_module_version_shlib(char *modname, char *version, loader_shlibfunc_t *
        shlib->numfunc = 0;
      }
      for (int i = 0; i < numf; i++) {
@@ -68,32 +56,31 @@ index 825012ce6a..c8f8834b76 100644
          fprintf(stderr, "[LOADER] load_module_shlib(): function %s not found: %s\n",
                    farray[i].fname, dlerror());
 diff --git a/common/utils/threadPool/thread-pool.c b/common/utils/threadPool/thread-pool.c
-index 2a31602e6e..95191d3d11 100644
+index 8c746e7dab..f07572f688 100644
 --- a/common/utils/threadPool/thread-pool.c
 +++ b/common/utils/threadPool/thread-pool.c
-@@ -55,6 +55,34 @@ void pushTpool(tpool_t* tpool, task_t task)
-   push_not_q(&q_arr[index % len_thr], task);
+@@ -72,6 +72,33 @@ int get_tpool_worker_index(void)
+   return tpool_worker_index;
  }
  
-+// extern
 +void (*initThreadHook)() = NULL;
 +void (*exitThreadHook)() = NULL;
 +
-+static void initThreadTaskFunc(void* args) {
-+  void (*cur_initThreadHook)() = (void(*)()) args;
++static void initThreadTaskFunc(void* args)
++{
++  void (*cur_initThreadHook)() = (void (*)())args;
 +  if (cur_initThreadHook)
 +    cur_initThreadHook();
 +}
 +
-+void threadinitTpool(tpool_t* tpool) {
++void threadinitTpool(tpool_t* tpool)
++{
 +  void (*cur_initThreadHook)();
 +  __atomic_load(&initThreadHook, &cur_initThreadHook, __ATOMIC_ACQUIRE);
 +  if (!cur_initThreadHook)
 +    return;
 +
-+  task_t task = { };
-+  task.func = &initThreadTaskFunc;
-+  task.args = (void*) cur_initThreadHook;
++  task_t task = {.func = &initThreadTaskFunc, .args = (void*)cur_initThreadHook};
 +
 +  size_t const len_thr = tpool->len_thr;
 +  not_q_t* q_arr = (not_q_t*)tpool->q_arr;
@@ -106,7 +93,7 @@ index 2a31602e6e..95191d3d11 100644
  static void* worker_thread(void* arg)
  {
    DevAssert(arg != NULL);
-@@ -69,6 +97,12 @@ static void* worker_thread(void* arg)
+@@ -87,6 +114,12 @@ static void* worker_thread(void* arg)
    not_q_t* q_arr = (not_q_t*)tpool->q_arr;
  
    init_not_q(&q_arr[idx], idx);
@@ -119,16 +106,16 @@ index 2a31602e6e..95191d3d11 100644
    // Synchronize all threads
    pthread_barrier_wait(&tpool->barrier);
  
-@@ -90,9 +124,22 @@ static void* worker_thread(void* arg)
-       pushTpool(tpool, (task_t){.args = NULL, .func = NULL});
+@@ -111,9 +144,22 @@ static void* worker_thread(void* arg)
+       pushTpool_mask(tpool, (task_t){.args = NULL, .func = NULL}, tpool->dead_mask);
        break;
      }
 +
++    // a hook task is queued on every worker, skip it if this worker already ran that hook
 +    if (ret.t.func == initThreadTaskFunc && ret.t.args) {
-+      if (ret.t.args == (void*) ran_initThreadHook)
++      if (ret.t.args == (void*)ran_initThreadHook)
 +        continue;
-+      else
-+        ran_initThreadHook = (void(*)()) ret.t.args;
++      ran_initThreadHook = (void (*)())ret.t.args;
 +    }
 +
      ret.t.func(ret.t.args);
@@ -142,6 +129,24 @@ index 2a31602e6e..95191d3d11 100644
    free(args);
    return NULL;
  }
+diff --git a/common/utils/threadPool/thread-pool.h b/common/utils/threadPool/thread-pool.h
+index b67f2d16d3..33cf88968e 100644
+--- a/common/utils/threadPool/thread-pool.h
++++ b/common/utils/threadPool/thread-pool.h
+@@ -89,4 +89,13 @@ void initFloatingCoresTpool(int nbThreads,tpool_t *pool, bool performanceMeas, c
+ /// Returns the index of the worker thread in the thread pool
+ /// @return index of the worker thread in a thread pool or -1 if not called from a thread pool worker thread
+ int get_tpool_worker_index(void);
++
++/// Called by every worker thread of a pool before it starts processing tasks
++extern void (*initThreadHook)();
++/// Called by every worker thread of a pool when it exits
++extern void (*exitThreadHook)();
++
++/// @brief Run the current initThreadHook once on every worker thread of an already running pool
++/// @param tpool Threadpool
++void threadinitTpool(tpool_t *tpool);
+ #endif
 diff --git a/detect_host.sh b/detect_host.sh
 new file mode 100755
 index 0000000000..92e06a28e2
@@ -152,30 +157,12 @@ index 0000000000..92e06a28e2
 +cat /sys/devices/virtual/dmi/id/*family > host_product_family
 diff --git a/docker/Dockerfile.base.ubuntu.cuda b/docker/Dockerfile.base.ubuntu.cuda
 new file mode 100644
-index 0000000000..fdd5807e0d
+index 0000000000..630f6082fa
 --- /dev/null
 +++ b/docker/Dockerfile.base.ubuntu.cuda
-@@ -0,0 +1,101 @@
-+#/*
-+# * Licensed to the OpenAirInterface (OAI) Software Alliance under one or more
-+# * contributor license agreements.  See the NOTICE file distributed with
-+# * this work for additional information regarding copyright ownership.
-+# * The OpenAirInterface Software Alliance licenses this file to You under
-+# * the OAI Public License, Version 1.1  (the "License"); you may not use this file
-+# * except in compliance with the License.
-+# * You may obtain a copy of the License at
-+# *
-+# *      http://www.openairinterface.org/?page_id=698
-+# *
-+# * Unless required by applicable law or agreed to in writing, software
-+# * distributed under the License is distributed on an "AS IS" BASIS,
-+# * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# * See the License for the specific language governing permissions and
-+# * limitations under the License.
-+# *-------------------------------------------------------------------------------
-+# * For more information about the OpenAirInterface (OAI) Software Alliance:
-+# *      contact@openairinterface.org
-+# */
+@@ -0,0 +1,91 @@
++# SPDX-License-Identifier: LicenseRef-CSSL-1.0
++
 +#---------------------------------------------------------------------
 +#
 +# Dockerfile for the Open-Air-Interface BUILD service
@@ -191,7 +178,7 @@ index 0000000000..fdd5807e0d
 +ENV DEBIAN_FRONTEND=noninteractive
 +ENV TZ=Europe/Paris
 +ENV BUILD_UHD_FROM_SOURCE=True
-+ENV UHD_VERSION=4.8.0.0
++ENV UHD_VERSION=4.11.0.0
 +# --break-system-packages allows externally managed environment in pip in newer versions of pip
 +ENV PIP_BREAK_SYSTEM_PACKAGES=1
 +# in orin, we use this to install gcc-12, g++12 and adjust BUILD_OPTION to support FlexRIC
@@ -216,12 +203,16 @@ index 0000000000..fdd5807e0d
 +       flex \
 +       m4 \
 +       libzmq3-dev \
++       libzstd-dev \
 +       libcjson-dev \
 +       tensorrt \
 +       # tensorrt-dev \
 +       # python3-pip for conf template generation
 +       python3-pip \
-+       wget ${EXTRA_DEB_PKGS} && \
++       wget \
++       flatbuffers-compiler \
++       libflatbuffers-dev \
++       libnanomsg-dev ${EXTRA_DEB_PKGS} && \
 +    pip3 install --ignore-installed pyyaml
 +
 +COPY host_product_family /oai-ran/host_product_family
@@ -234,13 +225,17 @@ index 0000000000..fdd5807e0d
 +ENV TINI_VERSION=v0.19.0
 +RUN wget https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-${TARGETARCH} -O /tini && chmod +x /tini
 +
++ENV YQ_VERSION=v4.2.0
++RUN wget https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH} -O /usr/local/bin/yq &&\
++    chmod +x /usr/local/bin/yq
++
 +# In some network environments, GIT proxy is required
 +RUN /bin/bash -c "if [[ -v NEEDED_GIT_PROXY ]]; then git config --global http.proxy $NEEDED_GIT_PROXY; fi"
 +
 +# Copying only the needed files to create ran-base
 +WORKDIR /oai-ran/cmake_targets/tools
 +COPY cmake_targets/tools/build_helper \
-+     cmake_targets/tools/uhd-4.x-tdd-patch.diff \
++     cmake_targets/tools/uhd-4.5plus-tdd-patch.diff \
 +     ./
 +
 +WORKDIR /oai-ran/cmake_targets
@@ -259,30 +254,12 @@ index 0000000000..fdd5807e0d
 +RUN /usr/local/bin/uhd_images_downloader
 diff --git a/docker/Dockerfile.build.ubuntu.cuda b/docker/Dockerfile.build.ubuntu.cuda
 new file mode 100644
-index 0000000000..2218a33242
+index 0000000000..8563815c0b
 --- /dev/null
 +++ b/docker/Dockerfile.build.ubuntu.cuda
-@@ -0,0 +1,76 @@
-+#/*
-+# * Licensed to the OpenAirInterface (OAI) Software Alliance under one or more
-+# * contributor license agreements.  See the NOTICE file distributed with
-+# * this work for additional information regarding copyright ownership.
-+# * The OpenAirInterface Software Alliance licenses this file to You under
-+# * the OAI Public License, Version 1.1  (the "License"); you may not use this file
-+# * except in compliance with the License.
-+# * You may obtain a copy of the License at
-+# *
-+# *      http://www.openairinterface.org/?page_id=698
-+# *
-+# * Unless required by applicable law or agreed to in writing, software
-+# * distributed under the License is distributed on an "AS IS" BASIS,
-+# * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# * See the License for the specific language governing permissions and
-+# * limitations under the License.
-+# *-------------------------------------------------------------------------------
-+# * For more information about the OpenAirInterface (OAI) Software Alliance:
-+# *      contact@openairinterface.org
-+# */
+@@ -0,0 +1,62 @@
++# SPDX-License-Identifier: LicenseRef-CSSL-1.0
++
 +#---------------------------------------------------------------------
 +#
 +# Dockerfile for the Open-Air-Interface BUILD service
@@ -301,8 +278,9 @@ index 0000000000..2218a33242
 +RUN rm -Rf /oai-ran
 +WORKDIR /oai-ran
 +
-+# Copy OAI and plugins from sionna-rk context
-+COPY ext/openairinterface5g/ .
++# OAI comes from the named build context "oai" (docker build --build-context oai=<OAI source tree>),
++# plugins from the sionna-rk build context
++COPY --from=oai . .
 +COPY plugins/ plugins/
 +
 +# build all targets so final targets can be created afterwards
@@ -319,8 +297,11 @@ index 0000000000..2218a33242
 +      --build-lib "telnetsrv enbscope uescope nrscope" \
 +      -w USRP -t Ethernet \
 +      --build-e2 --cmake-opt -DKPM_VERSION=$KPM_VERSION --cmake-opt -DE2AP_VERSION=$E2AP_VERSION \
++      --cmake-opt -DOAI_VRTSIM_TAPS_CLIENT=ON \
++      -w ZMQ \
 +      --noavx512 \
 +      --build-tool-opt -k10 \
++      --cmake-opt -DT_RECORD_DB=ON \
 +      --cmake-opt -DCMAKE_C_FLAGS="-Werror" --cmake-opt -DCMAKE_CXX_FLAGS="-Werror" $BUILD_OPTION && \
 +    # Mainly to see if the sanitize option was perfectly executed
 +    echo "---- ldd on executables ----" && \
@@ -536,30 +517,12 @@ index 0000000000..5c69d50018
 +CMD ["sh", "-c", "ulimit -c unlimited && stdbuf -o0 nearRT-RIC"]
 diff --git a/docker/Dockerfile.gNB.ubuntu.cuda b/docker/Dockerfile.gNB.ubuntu.cuda
 new file mode 100644
-index 0000000000..a34b21152a
+index 0000000000..23eece3221
 --- /dev/null
 +++ b/docker/Dockerfile.gNB.ubuntu.cuda
-@@ -0,0 +1,165 @@
-+#/*
-+# * Licensed to the OpenAirInterface (OAI) Software Alliance under one or more
-+# * contributor license agreements.  See the NOTICE file distributed with
-+# * this work for additional information regarding copyright ownership.
-+# * The OpenAirInterface Software Alliance licenses this file to You under
-+# * the OAI Public License, Version 1.1  (the "License"); you may not use this file
-+# * except in compliance with the License.
-+# * You may obtain a copy of the License at
-+# *
-+# *      http://www.openairinterface.org/?page_id=698
-+# *
-+# * Unless required by applicable law or agreed to in writing, software
-+# * distributed under the License is distributed on an "AS IS" BASIS,
-+# * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# * See the License for the specific language governing permissions and
-+# * limitations under the License.
-+# *-------------------------------------------------------------------------------
-+# * For more information about the OpenAirInterface (OAI) Software Alliance:
-+# *      contact@openairinterface.org
-+# */
+@@ -0,0 +1,156 @@
++# SPDX-License-Identifier: LicenseRef-CSSL-1.0
++
 +#---------------------------------------------------------------------
 +#
 +# Dockerfile for the Open-Air-Interface BUILD service
@@ -582,6 +545,7 @@ index 0000000000..a34b21152a
 +ENV DEBIAN_FRONTEND=noninteractive
 +ENV TZ=Europe/Paris
 +ARG BOOST_VERSION="1.83.0"
++ARG UHD_RUNTIME_PKGS="libgrpc++1.51t64 libprotobuf32t64"
 +
 +RUN apt-get update && \
 +    apt-get upgrade --yes && \
@@ -613,10 +577,13 @@ index 0000000000..a34b21152a
 +        python3-six \
 +        python3-requests \
 +        tensorrt \
++        $UHD_RUNTIME_PKGS \
 +        libusb-1.0-0 \
 +        libyaml-cpp-dev \
 +        libzmq3-dev \
-+        libcjson-dev && \
++        libcjson-dev \
++        libnanomsg5 \
++        libzmq5 && \
 +# if the --sanitize option was used to build, additional packages are required
 +    /bin/bash -c 'if [[ "$BUILD_OPTION" = "--sanitize" ]]; then DEBIAN_FRONTEND=noninteractive apt-get install --yes \
 +        libasan8 \
@@ -652,10 +619,10 @@ index 0000000000..a34b21152a
 +    /oai-ran/cmake_targets/ran_build/build/libuescope.so \
 +    /oai-ran/cmake_targets/ran_build/build/libdemapper*.so \
 +    /oai-ran/cmake_targets/ran_build/build/libreceiver*.so \
-+    /oai-ran/cmake_targets/ran_build/build/libchn_emu.so \
-+    /oai-ran/cmake_targets/ran_build/build/libcir_file.so \
-+    /oai-ran/cmake_targets/ran_build/build/libcir_zmq.so \
++    /oai-ran/cmake_targets/ran_build/build/libchn_emu*.so \
++    /oai-ran/cmake_targets/ran_build/build/libcir_*.so \
 +    /oai-ran/cmake_targets/ran_build/build/liblink_adaptation*.so \
++    /oai-ran/cmake_targets/ran_build/build/libchest*.so \
 +    /usr/local/lib/
 +
 +# to drop in incremental build results:
@@ -663,7 +630,7 @@ index 0000000000..a34b21152a
 +
 +# Now we are copying from builder-image the UHD files.
 +COPY --from=gnb-base /usr/local/bin/uhd_find_devices /usr/local/bin
-+COPY --from=gnb-base /usr/local/lib/libuhd.so.4.8.0 /usr/local/lib
++COPY --from=gnb-base /usr/local/lib/libuhd.so.4.11.0 /usr/local/lib
 +COPY --from=gnb-base /usr/local/lib/uhd/utils/uhd_images_downloader.py /opt/oai-gnb/bin
 +COPY --from=gnb-base /usr/local/share/uhd/images /usr/local/share/uhd/images
 +
@@ -689,10 +656,15 @@ index 0000000000..a34b21152a
 +        /usr/local/lib/libtelnetsrv_ci.so \
 +        /usr/local/lib/libnrscope.so \
 +        /usr/local/lib/libuescope.so \
-+        /usr/local/lib/libuhd.so.4.8.0 \
-+        /usr/local/lib/libchn_emu.so \
-+        /usr/local/lib/libcir_file.so \
-+        /usr/local/lib/libcir_zmq.so
++        /usr/local/lib/libuhd.so.4.11.0 && \
++    echo "---- ldd on plugin libraries ----" && \
++    for lib in /usr/local/lib/libchn_emu*.so /usr/local/lib/libcir_*.so; do \
++      [ ! -e "$lib" ] || ldd "$lib" || exit 1; \
++    done
++
++# On Jetson AGX Thor, the NVIDIA runtime mounts the driver into this directory.
++# Search it first so that it takes precedence over CUDA's compat libcuda.
++ENV LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/nvidia${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 +
 +WORKDIR /opt/oai-gnb
 +#EXPOSE 2152/udp  # S1U, GTP/UDP
@@ -707,30 +679,12 @@ index 0000000000..a34b21152a
 +CMD ["/opt/oai-gnb/bin/nr-softmodem"]
 diff --git a/docker/Dockerfile.nrUE.ubuntu.cuda b/docker/Dockerfile.nrUE.ubuntu.cuda
 new file mode 100644
-index 0000000000..a740003491
+index 0000000000..0751cf074d
 --- /dev/null
 +++ b/docker/Dockerfile.nrUE.ubuntu.cuda
-@@ -0,0 +1,142 @@
-+#/*
-+# * Licensed to the OpenAirInterface (OAI) Software Alliance under one or more
-+# * contributor license agreements.  See the NOTICE file distributed with
-+# * this work for additional information regarding copyright ownership.
-+# * The OpenAirInterface Software Alliance licenses this file to You under
-+# * the OAI Public License, Version 1.1  (the "License"); you may not use this file
-+# * except in compliance with the License.
-+# * You may obtain a copy of the License at
-+# *
-+# *      http://www.openairinterface.org/?page_id=698
-+# *
-+# * Unless required by applicable law or agreed to in writing, software
-+# * distributed under the License is distributed on an "AS IS" BASIS,
-+# * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# * See the License for the specific language governing permissions and
-+# * limitations under the License.
-+# *-------------------------------------------------------------------------------
-+# * For more information about the OpenAirInterface (OAI) Software Alliance:
-+# *      contact@openairinterface.org
-+# */
+@@ -0,0 +1,143 @@
++# SPDX-License-Identifier: LicenseRef-CSSL-1.0
++
 +#---------------------------------------------------------------------
 +#
 +# Dockerfile for the Open-Air-Interface BUILD service
@@ -751,7 +705,9 @@ index 0000000000..a740003491
 +ARG BUILD_OPTION
 +ENV DEBIAN_FRONTEND=noninteractive
 +ENV TZ=Europe/Paris
++ENV PATH="/opt/oai-nr-ue/bin:$PATH"
 +ARG BOOST_VERSION="1.83.0"
++ARG UHD_RUNTIME_PKGS="libgrpc++1.51t64 libprotobuf32t64"
 +
 +RUN apt-get update && \
 +    apt-get upgrade --yes && \
@@ -779,12 +735,16 @@ index 0000000000..a740003491
 +        python3 \
 +        python3-six \
 +        python3-requests \
++        $UHD_RUNTIME_PKGS \
 +        libusb-1.0-0 \
 +        iputils-ping \
 +        iproute2 \
 +        iperf3 \
 +        iperf \
-+        libyaml-cpp-dev && \
++        libyaml-cpp-dev \
++        libzstd1 \
++        libnanomsg5 \
++        libzmq5 && \
 +# if the --sanitize option was used to build, additional packages are required
 +    /bin/bash -c 'if [[ "$BUILD_OPTION" = "--sanitize" ]]; then DEBIAN_FRONTEND=noninteractive apt-get install --yes \
 +        libasan8 \
@@ -795,6 +755,7 @@ index 0000000000..a740003491
 +WORKDIR /opt/oai-nr-ue/bin
 +COPY --from=nr-ue-build \
 +    /oai-ran/cmake_targets/ran_build/build/nr-uesoftmodem \
++    /oai-ran/cmake_targets/ran_build/build/common/utils/T/tracer/record* \
 +    ./
 +
 +COPY ./docker/scripts/nr_ue_entrypoint.sh ./entrypoint.sh
@@ -816,6 +777,10 @@ index 0000000000..a740003491
 +    /oai-ran/cmake_targets/ran_build/build/libvrtsim.so \
 +    /oai-ran/cmake_targets/ran_build/build/libnrscope.so \
 +    /oai-ran/cmake_targets/ran_build/build/libuescope.so \
++    /oai-ran/cmake_targets/ran_build/build/liboai_zmqdevif.so \
++    # Wildcards so it doesn't fail if not present
++    /oai-ran/cmake_targets/ran_build/build/_deps*/fmtlog-build*/libfmtlog-shared*.so \
++    /oai-ran/cmake_targets/ran_build/build/_deps*/clickhouse-cpp-build*/clickhouse/libclickhouse*.so \
 +    /usr/local/lib/
 +
 +# to drop in incremental build results:
@@ -823,7 +788,7 @@ index 0000000000..a740003491
 +
 +# Now we are copying from builder-image the UHD files.
 +COPY --from=nr-ue-base /usr/local/bin/uhd_find_devices /usr/local/bin
-+COPY --from=nr-ue-base /usr/local/lib/libuhd.so.4.8.0 /usr/local/lib
++COPY --from=nr-ue-base /usr/local/lib/libuhd.so.4.11.0 /usr/local/lib
 +COPY --from=nr-ue-base /usr/local/lib/uhd/utils/uhd_images_downloader.py /opt/oai-nr-ue/bin
 +COPY --from=nr-ue-base /usr/local/share/uhd/images /usr/local/share/uhd/images
 +
@@ -847,10 +812,18 @@ index 0000000000..a740003491
 +        /usr/local/lib/libtelnetsrv_5Gue.so \
 +        /usr/local/lib/libnrscope.so \
 +        /usr/local/lib/libuescope.so \
-+        /usr/local/lib/libuhd.so.4.8.0
++        /usr/local/lib/liboai_zmqdevif.so \
++        /usr/local/lib/libuhd.so.4.11.0
++
++# On Jetson AGX Thor, the NVIDIA runtime mounts the driver into this directory.
++# Search it first so that it takes precedence over CUDA's compat libcuda.
++ENV LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/nvidia${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 +
 +WORKDIR /opt/oai-nr-ue
++
++COPY --from=nr-ue-base /usr/local/bin/yq /usr/local/bin/yq
 +COPY --from=nr-ue-base /tini /tini
++COPY --from=nr-ue-build /oai-ran/common/utils/T/T_messages.txt ./
 +CMD ["/opt/oai-nr-ue/bin/nr-uesoftmodem"]
 +ENTRYPOINT ["/tini", "-v", "--", "/opt/oai-nr-ue/bin/entrypoint.sh"]
 diff --git a/docker/scripts/install-modelopt-dependencies.sh b/docker/scripts/install-modelopt-dependencies.sh
@@ -892,153 +865,91 @@ index 0000000000..d9cee6165d
 +python3 -m pip uninstall --break-system-packages --yes cupy-cuda12x onnxruntime-gpu
 +python3 -m pip install --break-system-packages cupy-cuda13x
 +python3 -m pip install --break-system-packages --no-deps 'onnxruntime-gpu>=1.27,<2'
-diff --git a/executables/nr-gnb.c b/executables/nr-gnb.c
-index 24870544b8..0eac7b14d6 100644
---- a/executables/nr-gnb.c
-+++ b/executables/nr-gnb.c
-@@ -327,7 +327,8 @@ void init_gNB_Tpool(int inst)
-   gNB = RC.gNB[inst];
-   gNB_L1_proc_t *proc = &gNB->proc;
-   // PUSCH symbols per thread need to be calculated by how many threads we have
--  gNB->num_pusch_symbols_per_thread = 1;
-+  if (gNB->num_pusch_symbols_per_thread == 0)
-+    gNB->num_pusch_symbols_per_thread = 1;
-   // ULSCH decoding threadpool
-   initTpool(get_softmodem_params()->threadPoolConfig, &gNB->threadPool, cpumeas(CPUMEAS_GETSTATE));
-   // ULSCH decoder result FIFO
 diff --git a/executables/nr-ru.c b/executables/nr-ru.c
-index de3a4b7875..a74370712e 100644
+index 56499f0c8a..059d1773a7 100644
 --- a/executables/nr-ru.c
 +++ b/executables/nr-ru.c
-@@ -19,6 +19,7 @@
-  *      contact@openairinterface.org
-  */
- 
-+
- #define _GNU_SOURCE
- #include <stdio.h>
- #include <stdlib.h>
-@@ -28,6 +29,9 @@
- #include <linux/sched.h>
- #include <sys/sysinfo.h>
- #include <math.h>
-+#ifdef PRINT_TIMES
-+#include <time.h>
-+#endif
- 
- #include "common/utils/nr/nr_common.h"
- #include "common/utils/assertions.h"
-@@ -68,6 +72,9 @@ static int DEFRUTPCORES[] = {-1,-1,-1,-1};
- #include <nfapi/oai_integration/vendor_ext.h>
+@@ -48,6 +48,7 @@ static int DEFRUTPCORES[] = {-1,-1,-1,-1};
  #include "executables/nr-softmodem-common.h"
- 
-+// Add this near the top of the file with other includes:
+ #include "executables/nr-softmodem.h"
+ #include "radio/COMMON/gnb_fhi72_if.h"
 +#include "plugins/common/src/plugins.h"
-+
- static void NRRCconfig_RU(configmodule_interface_t *cfg);
  
  /*************************************************************/
-@@ -292,7 +299,7 @@ void fh_if5_south_in(RU_t *ru,
-                      int *tti) {
-   NR_DL_FRAME_PARMS *fp = ru->nr_frame_parms;
-   RU_proc_t *proc = &ru->proc;
--  VCD_SIGNAL_DUMPER_DUMP_FUNCTION_BY_NAME( VCD_SIGNAL_DUMPER_FUNCTIONS_RECV_IF5, 1 );   
-+  VCD_SIGNAL_DUMPER_DUMP_FUNCTION_BY_NAME( VCD_SIGNAL_DUMPER_FUNCTIONS_RECV_IF5, 1 );
-   start_meas(&ru->rx_fhaul);
- 
-   ru->ifdevice.trx_read_func2(&ru->ifdevice, &proc->timestamp_rx, NULL, fp->get_samples_per_slot(*tti, fp));
-@@ -583,6 +590,7 @@ static void rx_rf(RU_t *ru, int *frame, int *slot)
-   unsigned int rxs;
-   rxs = ru->rfdevice.trx_read_func(&ru->rfdevice, &ts, rxp, samples_per_slot, nb);
- 
-+
-   VCD_SIGNAL_DUMPER_DUMP_FUNCTION_BY_NAME( VCD_SIGNAL_DUMPER_FUNCTIONS_TRX_READ, 0 );
-   proc->timestamp_rx = ts-ru->ts_offset;
- 
-@@ -602,12 +610,25 @@ static void rx_rf(RU_t *ru, int *frame, int *slot)
+ /* Southbound Fronthaul functions, RCC/RAU                   */
+@@ -166,6 +167,20 @@ static void rx_rf(RU_t *ru, int *frame, int *slot)
      }
    }
  
 +  // Emulates the channel using the plugin system (if enabled)
 +  if (is_channel_emulation_enabled()) {
 +    // Offset in the ru->common.rxdata buffer from which the slot samples start
-+    const int data_offset = fp->get_samples_slot_timestamp(*slot, fp, 0) - ru->N_TA_offset;
-+    // Read CIR data and update channel emulator sigma values
-+    const void *cir_data = channel_emulator_cir_read_and_apply();
++    const int data_offset = get_samples_slot_timestamp(fp, *slot) - ru->N_TA_offset;
++    // Read CIR data and update channel emulator sigma values. The receive
++    // path runs for every slot and moves a file-based scene forward.
++    const void *cir_data = channel_emulator_cir_read_and_apply(1);
 +    // Apply channel emulation
 +    chn_emu_interface.compute(ru, *slot, fp,
-+                               fp->ofdm_symbol_size + fp->nb_prefix_samples0,  // samples_first_symbol
-+                               fp->ofdm_symbol_size + fp->nb_prefix_samples,   // samples_other_symbols
-+                               "rx", data_offset, cir_data);
++                              fp->ofdm_symbol_size + fp->nb_prefix_samples0, // samples_first_symbol
++                              fp->ofdm_symbol_size + fp->nb_prefix_samples, // samples_other_symbols
++                              "rx", data_offset, cir_data);
 +  }
 +
    // compute system frame number (SFN) according to O-RAN-WG4-CUS.0-v02.00 (using alpha=beta=0)
    //  this assumes that the USRP has been synchronized to the GPS time
    //  OAI uses timestamps in sample time stored in int64_t, but it will fit in double precision for many years to come.
-   double gps_sec = ((double)ts) / cfg->sample_rate;
- 
--  // in fact the following line is the same as long as the timestamp_rx is synchronized to GPS. 
-+  // in fact the following line is the same as long as the timestamp_rx is synchronized to GPS.
-   proc->frame_rx    = (proc->timestamp_rx / (fp->samples_per_subframe*10))&1023;
-   proc->tti_rx = fp->get_slot_from_timestamp(proc->timestamp_rx,fp);
-   // synchronize first reception to frame 0 subframe 0
-@@ -788,9 +809,18 @@ void tx_rf(RU_t *ru, int frame,int slot, uint64_t timestamp)
+@@ -307,6 +322,25 @@ int tx_rf_symbols(RU_t *ru, int frame, int slot, uint64_t timestamp, int start_s
    for (int i = 0; i < nt; i++)
-     txp[i] = (void *)&ru->common.txdata[i][fp->get_samples_slot_timestamp(slot, fp, 0)] - sf_extension * sizeof(int32_t);
+     txp[i] = (void *)&ru->common.txdata[i][time_offset] - sf_extension * sizeof(int32_t);
  
-+  // Apply DL channel emulation before trx_write so the UE receives the faded signal
++  // Apply DL channel emulation before trx_write so the UE receives the faded signal.
++  // The emulator processes whole slots, so only full-slot transmissions are emulated.
 +  if (is_channel_emulation_enabled()) {
-+    const int data_offset = fp->get_samples_slot_timestamp(slot, fp, 0) - sf_extension;
-+    const void *cir_data = channel_emulator_cir_read_and_apply();
-+    chn_emu_interface.compute(ru, slot, fp,
-+                               fp->ofdm_symbol_size + fp->nb_prefix_samples0,  // samples_first_symbol
-+                               fp->ofdm_symbol_size + fp->nb_prefix_samples,   // samples_other_symbols
-+                               "tx", data_offset, cir_data);
++    if (start_symbol == 0 && num_symbols == fp->symbols_per_slot) {
++      const int data_offset = time_offset - sf_extension;
++      const void *cir_data = channel_emulator_cir_read_and_apply(0); // same scene slot as the receive path
++      chn_emu_interface.compute(ru, slot, fp,
++                                fp->ofdm_symbol_size + fp->nb_prefix_samples0, // samples_first_symbol
++                                fp->ofdm_symbol_size + fp->nb_prefix_samples, // samples_other_symbols
++                                "tx", data_offset, cir_data);
++    } else {
++      static bool warned = false;
++      if (!warned) {
++        LOG_W(PHY, "channel emulation skipped for partial-slot TX (symbols %d-%d)\n", start_symbol, start_symbol + num_symbols - 1);
++        warned = true;
++      }
++    }
 +  }
 +
-   VCD_SIGNAL_DUMPER_DUMP_VARIABLE_BY_NAME(VCD_SIGNAL_DUMPER_VARIABLES_TRX_TST, (timestamp + ru->ts_offset) & 0xffffffff);
-   VCD_SIGNAL_DUMPER_DUMP_FUNCTION_BY_NAME(VCD_SIGNAL_DUMPER_FUNCTIONS_TRX_WRITE, 1);
--  // prepare tx buffer pointers
+   // prepare tx buffer pointers
    uint32_t txs = ru->rfdevice.trx_write_func(&ru->rfdevice,
                                               timestamp + ru->ts_offset - sf_extension,
-                                              txp,
-@@ -858,7 +888,7 @@ static void fill_rf_config(RU_t *ru, char *rf_config_file)
-     }
- 
-     cfg->tx_gain[i] = ru->att_tx;
--    LOG_I(PHY, "Channel %d: setting tx_gain offset %.0f, tx_freq %.0f Hz\n", 
-+    LOG_I(PHY, "Channel %d: setting tx_gain offset %.0f, tx_freq %.0f Hz\n",
-           i, cfg->tx_gain[i],cfg->tx_freq[i]);
-   }
- 
-@@ -1131,7 +1161,21 @@ void *ru_thread(void *param)
+@@ -677,7 +711,19 @@ void *ru_thread(void *param)
    struct timespec slot_start;
    clock_gettime(CLOCK_MONOTONIC, &slot_start);
  
-+  #ifdef PRINT_TIMES
++#ifdef PRINT_TIMES
 +  // Variables for average timing calculation
 +  long total_duration_ns = 0;
 +  int iteration_count = 0;
 +  const int TIMING_WINDOW = 1000;
-+  #endif
-+
++#endif
 +
    while (!oai_exit) {
-+
-+    #ifdef PRINT_TIMES
++#ifdef PRINT_TIMES
 +    struct timespec loop_start, loop_end;
 +    clock_gettime(CLOCK_MONOTONIC, &loop_start);
-+    #endif
++#endif
 +
      if (slot==(fp->slots_per_frame-1)) {
        slot=0;
        frame++;
-@@ -1242,6 +1286,28 @@ void *ru_thread(void *param)
-                                          .slot_rx = proc->tti_rx,
-                                          .timestamp_tx = proc->timestamp_tx};
-     pushNotifiedFIFO(&gNB->L1_tx_out, resTx);
+@@ -725,6 +771,26 @@ void *ru_thread(void *param)
+     }
+ 
+     ru_push_tx_job(gNB, proc->frame_tx, proc->tti_tx, proc->frame_rx, proc->tti_rx, proc->timestamp_tx);
 +
-+    #ifdef PRINT_TIMES
++#ifdef PRINT_TIMES
 +    clock_gettime(CLOCK_MONOTONIC, &loop_end);
 +    long loop_duration_ns = (loop_end.tv_sec - loop_start.tv_sec) * 1000000000L + (loop_end.tv_nsec - loop_start.tv_nsec);
 +
@@ -1046,10 +957,9 @@ index de3a4b7875..a74370712e 100644
 +    total_duration_ns += loop_duration_ns;
 +    iteration_count++;
 +
-+    // Print average every 1000 iterations
++    // Print average every TIMING_WINDOW iterations
 +    if (iteration_count == TIMING_WINDOW) {
-+      double average_duration_ns = (double)total_duration_ns / TIMING_WINDOW;
-+      double average_duration_ms = average_duration_ns / 1000000.0;
++      double average_duration_ms = (double)total_duration_ns / TIMING_WINDOW / 1000000.0;
 +      printf("RU loop average over %d iterations: %.3f ms\n", TIMING_WINDOW, average_duration_ms);
 +      fflush(stdout);
 +
@@ -1057,156 +967,90 @@ index de3a4b7875..a74370712e 100644
 +      total_duration_ns = 0;
 +      iteration_count = 0;
 +    }
-+    #endif
-+
++#endif
    }
  
    ru_thread_status = 0;
-@@ -1482,7 +1548,7 @@ void set_function_spec_param(RU_t *ru)
-         ru->do_prach             = 0;                       // no prach processing in RU
-         ru->feprx                = nr_fep_tp;     // this is frequency-shift + DFTs
-         ru->feptx_ofdm           = nr_feptx_tp;             // this is fep with idft and precoding
--        ru->feptx_prec           = NULL;                    
-+        ru->feptx_prec           = NULL;
-         ru->fh_north_in          = NULL;                    // no incoming fronthaul from north
-         ru->fh_north_out         = NULL;                    // no outgoing fronthaul to north
-         ru->nr_start_if          = NULL;                    // no if interface
-diff --git a/executables/nr-softmodem-common.h b/executables/nr-softmodem-common.h
-index 61823d43cd..526e46bd98 100644
---- a/executables/nr-softmodem-common.h
-+++ b/executables/nr-softmodem-common.h
-@@ -96,6 +96,8 @@
- #define CONFIG_HLP_TELN          "Start embedded telnet server \n"
- #define CONFIG_HLP_SNR           "Set average SNR in dB (for --siml1 option)\n"
- #define CONFIG_HLP_NOS1          "Disable s1 interface\n"
-+#define CONFIG_HLP_CIRFOLDER     "Path to CIR folder for channel emulation (enables channel emulation when set)\n"
-+#define CONFIG_HLP_CIRZMQTAPS   "Number of CIR taps for ZMQ-based channel emulation (enables cir_zmq when set)\n"
- 
- /*--------------------------------------------------------------------------------------------------------------------------------*/
- /*                                            command line parameters for LOG utility                                             */
 diff --git a/executables/nr-softmodem.c b/executables/nr-softmodem.c
-index d8df770cb8..d0ad1af8f4 100644
+index 17c0877145..5c1250bb79 100644
 --- a/executables/nr-softmodem.c
 +++ b/executables/nr-softmodem.c
-@@ -87,6 +87,8 @@ unsigned short config_frames[4] = {2,9,11,13};
- #include "x2ap_eNB.h"
+@@ -75,6 +75,8 @@ unsigned short config_frames[4] = {2,9,11,13};
  #include "openair1/SCHED_NR/sched_nr.h"
  #include "openair2/SDAP/nr_sdap/nr_sdap.h"
+ #include "openair3/NRPPA/nrppa_gNB.h"
 +#include "plugins/common/src/plugins.h"
 +#include "plugins/common/src/mac_plugins.h"
  
+ RAN_CONTEXT_t RC;
  pthread_cond_t nfapi_sync_cond;
- pthread_mutex_t nfapi_sync_mutex;
-@@ -187,7 +189,7 @@ void exit_function(const char *file, const char *function, const int line, const
- 
- static int create_gNB_tasks(ngran_node_t node_type, configmodule_interface_t *cfg)
- {
--  uint32_t                        gnb_nb = RC.nb_nr_inst; 
-+  uint32_t                        gnb_nb = RC.nb_nr_inst;
-   uint32_t                        gnb_id_start = 0;
-   uint32_t                        gnb_id_end = gnb_id_start + gnb_nb;
-   LOG_D(GNB_APP, "%s(gnb_nb:%d)\n", __FUNCTION__, gnb_nb);
-@@ -294,7 +296,7 @@ static int create_gNB_tasks(ngran_node_t node_type, configmodule_interface_t *cf
-       return -1;
-     }
- 
--    //Use check on x2ap to consider the NSA scenario 
-+    //Use check on x2ap to consider the NSA scenario
-     if((is_x2ap_enabled() || IS_SA_MODE(get_softmodem_params())) && (node_type != ngran_gNB_CUCP)) {
-       if (itti_create_task (TASK_GTPV1_U, &gtpv1uTask, NULL) < 0) {
-         LOG_E(GTPU, "Create task for GTPV1U failed\n");
-@@ -408,6 +410,7 @@ int stop_L1(module_id_t gnb_id)
-   for (int inst = 0; inst < RC.nb_nr_L1_inst; inst++) {
+@@ -324,6 +326,7 @@ int stop_L1(module_id_t gnb_id)
      phy_free_nr_gNB(RC.gNB[inst]);
+     free_config_request(&RC.gNB[inst]->gNB_config);
    }
 +  free_mac_plugins();
  
    RC.gNB[gnb_id]->configured = 0;
    return 0;
-@@ -633,14 +636,21 @@ int main( int argc, char **argv ) {
-     for (ru_id=0; ru_id<RC.nb_RU; ru_id++) {
-       RC.ru[ru_id]->rf_map.card=0;
-       RC.ru[ru_id]->rf_map.chain=CC_id+chain_offset;
--      if (ru_id==0) sl_ahead = RC.ru[ru_id]->sl_ahead;	
-+      if (ru_id==0) sl_ahead = RC.ru[ru_id]->sl_ahead;
-       else AssertFatal(RC.ru[ru_id]->sl_ahead != RC.ru[0]->sl_ahead,"RU %d has different sl_ahead %d than RU 0 %d\n",ru_id,RC.ru[ru_id]->sl_ahead,RC.ru[0]->sl_ahead);
+@@ -572,6 +575,11 @@ int main( int argc, char **argv ) {
      }
--    
-+
    }
  
-   config_sync_var=0;
- 
-+  // Init plugins (pass CLI parameters and frame_parms for channel emulation)
-+  {
-+    NR_DL_FRAME_PARMS *fp = &RC.gNB[0]->frame_parms;
-+    init_plugins(fp);
-+  }
++  // before the L1 starts and before the unknown command line option check, plugins read their own options
++  init_plugins(RC.nb_nr_L1_inst > 0 ? &RC.gNB[0]->frame_parms : NULL);
 +  init_mac_plugins();
 +  printf("\nInitialized plugins\n\n");
++
+   if (NFAPI_MODE == NFAPI_MODE_PNF)
+     config_sync_var = 0;
  
- #ifdef E2_AGENT
- 
-@@ -648,7 +658,7 @@ int main( int argc, char **argv ) {
- //////////////////////////////////
- //// Init the E2 Agent
- 
--  // OAI Wrapper 
-+  // OAI Wrapper
-   e2_agent_args_t oai_args = RCconfig_NR_E2agent();
- 
-   if (oai_args.enabled) {
 diff --git a/executables/nr-uesoftmodem.c b/executables/nr-uesoftmodem.c
-index 8b331e4976..b235e02a3e 100644
+index 80e8a264a0..bbd328adcc 100644
 --- a/executables/nr-uesoftmodem.c
 +++ b/executables/nr-uesoftmodem.c
-@@ -88,6 +88,7 @@ unsigned short config_frames[4] = {2,9,11,13};
+@@ -64,6 +64,7 @@ unsigned short config_frames[4] = {2,9,11,13};
+ #include "executables/thread-common.h"
+ 
  #include "nr_nas_msg.h"
- #include <openair1/PHY/MODULATION/nr_modulation.h>
- #include "openair2/GNB_APP/gnb_paramdef.h"
 +#include "plugins/common/src/plugins.h"
- #include "actor.h"
  
  THREAD_STRUCT thread_struct;
-@@ -377,6 +378,22 @@ int NB_UE_INST = 1;
+ nrUE_params_t nrUE_params = {0};
+@@ -218,6 +219,19 @@ int NB_UE_INST = 1;
  configmodule_interface_t *uniqCfg = NULL;
  nrLDPC_coding_interface_t nrLDPC_coding_interface = {0};
  
-+void threadinitTpool(tpool_t* t);
-+extern void (*initThreadHook)();
 +static void (*prev_initThreadHook)() = NULL;
 +
-+void worker_thread_init() {
-+    if (prev_initThreadHook)
-+        prev_initThreadHook();
++static void worker_thread_init()
++{
++  if (prev_initThreadHook)
++    prev_initThreadHook();
 +
-+    if (nrLDPC_coding_interface.nrLDPC_coding_threadinit)
-+        nrLDPC_coding_interface.nrLDPC_coding_threadinit();
++  if (nrLDPC_coding_interface.nrLDPC_coding_threadinit)
++    nrLDPC_coding_interface.nrLDPC_coding_threadinit();
 +
-+    // todo: decided what/which plugins are linked to uesoftmodem vs. just softmodem
-+    worker_thread_plugin_init();
-+
++  worker_thread_plugin_init();
 +}
 +
  int main(int argc, char **argv)
  {
    start_background_system();
-@@ -418,6 +435,14 @@ int main(int argc, char **argv)
-   int ret_loader = load_nrLDPC_coding_interface(NULL, &nrLDPC_coding_interface);
+@@ -256,6 +270,13 @@ int main(int argc, char **argv)
+   int ret_loader = load_nrLDPC_coding_interface(NULL, &nrLDPC_coding_interface, 32);
    AssertFatal(ret_loader == 0, "error loading LDPC library\n");
  
-+  // todo: decided what/which plugins are linked to uesoftmodem vs. just softmodem
 +  init_plugins(NULL);
 +  printf("\nInitialized plugins\n\n");
 +
-+  // now everyting is initialized for worker thread modules
++  // the thread pool already runs, threadinitTpool() below runs the hook on its workers
 +  prev_initThreadHook = initThreadHook;
 +  initThreadHook = &worker_thread_init;
 +
-   if (ouput_vcd) {
-     vcd_signal_dumper_init("/tmp/openair_dump_nrUE.vcd");
-   }
-@@ -566,6 +591,8 @@ int main(int argc, char **argv)
+   // strdup to put the sring in the core file for post mortem identification
+   char *pckg = strdup(OAI_PACKAGE_VERSION);
+   LOG_I(HW, "Version: %s\n", pckg);
+@@ -429,6 +450,8 @@ int main(int argc, char **argv)
    // wait for end of program
    printf("TYPE <CTRL-C> TO TERMINATE\n");
  
@@ -1215,136 +1059,31 @@ index 8b331e4976..b235e02a3e 100644
    // Sleep a while before checking all parameters have been used
    // Some are used directly in external threads, asynchronously
    sleep(2);
-@@ -608,6 +635,10 @@ int main(int argc, char **argv)
+@@ -466,6 +489,8 @@ int main(int argc, char **argv)
  
    free_nrLDPC_coding_interface(&nrLDPC_coding_interface);
  
-+  // todo: decided what/which plugins are linked to uesoftmodem vs. just softmodem
 +  free_plugins();
-+
 +
    time_manager_finish();
  
    free(pckg);
-diff --git a/openair1/PHY/CODING/CMakeLists.txt b/openair1/PHY/CODING/CMakeLists.txt
-index 5b7508fc29..2f2934d419 100644
---- a/openair1/PHY/CODING/CMakeLists.txt
-+++ b/openair1/PHY/CODING/CMakeLists.txt
-@@ -32,40 +32,7 @@ add_dependencies(nr_ulschsim ldpc ldpc_orig)
- add_dependencies(nr_dlsim ldpc ldpc_orig)
- add_dependencies(nr_dlschsim ldpc ldpc_orig)
- 
--##############################################
--# Base CUDA setting
--##############################################
--
--add_boolean_option(ENABLE_LDPC_CUDA OFF "Build support for CUDA" OFF)
--if (ENABLE_LDPC_CUDA)
--  find_package(CUDA REQUIRED)
--  if (NOT CUDA_FOUND)
--    message(FATAL_ERROR "no CUDA found")
--  endif()
--  SET(CUDA_NVCC_FLAG "${CUDA_NVCC_FLAGS};-arch=sm_60;")
--  SET(CUDA_VERBOSE_BUILD ON)
--  cuda_add_library(ldpc_cuda MODULE
--                   nrLDPC_decoder_LYC/nrLDPC_decoder_LYC.cu
--                   nrLDPC_encoder/ldpc_encoder_optim8segmulti.c
--                   # The slot coding layer cannot be linked with
--                   # target_link_libraries like above
--                   # because of cuda_add_library
--                   # which already uses target_link_libraries
--                   nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c
--                   nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_encoder.c
--                   nrLDPC_coding/nrLDPC_coding_segment/nr_rate_matching.c
--  )
--  set_target_properties(ldpc_cuda PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
--  set_target_properties(ldpc_cuda PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
--
--  add_dependencies(ldpctest ldpc_cuda)
--  add_dependencies(nr-softmodem ldpc_cuda)
--  add_dependencies(nr-uesoftmodem ldpc_cuda)
--  add_dependencies(nr_ulsim ldpc_cuda)
--  add_dependencies(nr_ulschsim ldpc_cuda)
--  add_dependencies(nr_dlsim ldpc_cuda)
--  add_dependencies(nr_dlschsim ldpc_cuda)
--endif()
-+# LDPC CUDA is built via plugins/ldpc_cuda/CMakeLists.txt
- 
- add_subdirectory(nrLDPC_coding)
- 
-diff --git a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.c b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.c
-new file mode 100644
-index 0000000000..795e41c910
---- /dev/null
-+++ b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.c
-@@ -0,0 +1,54 @@
-+/*
-+ * Licensed to the OpenAirInterface (OAI) Software Alliance under one or more
-+ * contributor license agreements.  See the NOTICE file distributed with
-+ * this work for additional information regarding copyright ownership.
-+ * The OpenAirInterface Software Alliance licenses this file to You under
-+ * the OAI Public License, Version 1.0  (the "License"); you may not use this file
-+ * except in compliance with the License.
-+ * You may obtain a copy of the License at
-+ *
-+ *      http://www.openairinterface.org/?page_id=698
-+ *
-+ * Unless required by applicable law or agreed to in writing, software
-+ * distributed under the License is distributed on an "AS IS" BASIS,
-+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ * See the License for the specific language governing permissions and
-+ * limitations under the License.
-+ *-------------------------------------------------------------------------------
-+ * For more information about the OpenAirInterface (OAI) Software Alliance:
-+ *      contact@openairinterface.org
-+ */
-+
-+/*! \file PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c
-+ * \brief Top-level routines for decoding LDPC transport channels
-+ */
-+
-+// [from gNB coding]
-+#include "PHY/defs_gNB.h"
-+#include "PHY/CODING/coding_extern.h"
-+#include "PHY/CODING/coding_defs.h"
-+#include "PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.h"
-+#include "PHY/CODING/nrLDPC_extern.h"
-+#include "defs.h"
-+#include "common/utils/LOG/log.h"
-+
-+#include <stdalign.h>
-+#include <stdint.h>
-+#include <syscall.h>
-+#include <time.h>
-+// #define gNB_DEBUG_TRACE
-+
-+int32_t nrLDPC_coding_init(void)
-+{
-+  return 0;
-+}
-+
-+int32_t nrLDPC_coding_threadinit(void)
-+{
-+  return 0;
-+}
-+
-+int32_t nrLDPC_coding_shutdown(void)
-+{
-+  return 0;
-+}
 diff --git a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.h b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.h
-index ca57c9bab3..e8b5a1d9c3 100644
+index 898ae16a24..c548aab873 100644
 --- a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.h
 +++ b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface.h
-@@ -233,6 +233,7 @@ typedef struct nrLDPC_slot_encoding_parameters_s{
+@@ -187,6 +187,10 @@ typedef struct nrLDPC_slot_encoding_parameters_s{
  } nrLDPC_slot_encoding_parameters_t;
  
- typedef int32_t(nrLDPC_coding_init_t)(void);
+ typedef int32_t(nrLDPC_coding_init_t)(int);
++/**
++ * \brief per worker thread initialization, optional in the coding library
++ */
 +typedef int32_t(nrLDPC_coding_threadinit_t)(void);
  typedef int32_t(nrLDPC_coding_shutdown_t)(void);
  
  /**
-@@ -249,6 +250,7 @@ typedef int32_t(nrLDPC_coding_encoder_t)(nrLDPC_slot_encoding_parameters_t *nrLD
+@@ -203,6 +207,7 @@ typedef int32_t(nrLDPC_coding_encoder_t)(nrLDPC_slot_encoding_parameters_t *nrLD
  
  typedef struct nrLDPC_coding_interface_s {
    nrLDPC_coding_init_t *nrLDPC_coding_init;
@@ -1353,18 +1092,32 @@ index ca57c9bab3..e8b5a1d9c3 100644
    nrLDPC_coding_decoder_t *nrLDPC_coding_decoder;
    nrLDPC_coding_encoder_t *nrLDPC_coding_encoder;
 diff --git a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface_load.c b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface_load.c
-index ab80eb77a0..689a00614c 100644
+index 5ab9ef4a60..92cbe30328 100644
 --- a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface_load.c
 +++ b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_interface_load.c
-@@ -49,6 +49,7 @@ int load_nrLDPC_coding_interface(char *version, nrLDPC_coding_interface_t *itf)
+@@ -21,6 +21,11 @@
+ /* arg is used to initialize the config module so that the loader works as expected */
+ char *arguments_phy_simulators[64]={"ldpctest",NULL};
+ 
++static int32_t nrLDPC_coding_threadinit_default(void)
++{
++  return 0;
++}
++
+ int load_nrLDPC_coding_interface(char *version, nrLDPC_coding_interface_t *itf, int max_num_pxsch)
+ {
+   char *ptr = (char *)config_get_if();
+@@ -31,7 +36,9 @@ int load_nrLDPC_coding_interface(char *version, nrLDPC_coding_interface_t *itf,
+     logInit();
    }
    /* function description array, to be used when loading the encoding/decoding shared lib */
++  /* a preset fptr is kept by the loader if the library does not export the function */
    loader_shlibfunc_t shlib_fdesc[] = {{.fname = "nrLDPC_coding_init"},
-+                                      {.fname = "nrLDPC_coding_threadinit"},
++                                      {.fname = "nrLDPC_coding_threadinit", .fptr = nrLDPC_coding_threadinit_default},
                                        {.fname = "nrLDPC_coding_shutdown"},
                                        {.fname = "nrLDPC_coding_decoder"},
                                        {.fname = "nrLDPC_coding_encoder"}};
-@@ -59,9 +60,10 @@ int load_nrLDPC_coding_interface(char *version, nrLDPC_coding_interface_t *itf)
+@@ -42,9 +49,10 @@ int load_nrLDPC_coding_interface(char *version, nrLDPC_coding_interface_t *itf,
      return ret;
    }
    itf->nrLDPC_coding_init = (nrLDPC_coding_init_t *)shlib_fdesc[0].fptr;
@@ -1376,763 +1129,555 @@ index ab80eb77a0..689a00614c 100644
 +  itf->nrLDPC_coding_decoder = (nrLDPC_coding_decoder_t *)shlib_fdesc[3].fptr;
 +  itf->nrLDPC_coding_encoder = (nrLDPC_coding_encoder_t *)shlib_fdesc[4].fptr;
  
-   AssertFatal(itf->nrLDPC_coding_init() == 0, "error starting LDPC library %s %s\n", libname, version);
+   AssertFatal(itf->nrLDPC_coding_init(max_num_pxsch) == 0, "error starting LDPC library %s %s\n", libname, version);
  
-diff --git a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/CMakeLists.txt b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/CMakeLists.txt
-index f96a2cfaca..8e7dd93ad9 100644
---- a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/CMakeLists.txt
-+++ b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/CMakeLists.txt
-@@ -2,6 +2,7 @@ add_library(ldpc_segment OBJECT
-   nr_rate_matching.c
-   nrLDPC_coding_segment_decoder.c
-   nrLDPC_coding_segment_encoder.c
-+  ../nrLDPC_coding_interface.c
- )
- 
- #ensure that the T header files are generated before targets depending on them
 diff --git a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c
-index 3fece46ac8..826298acd2 100644
+index b85a85d138..37995d4c59 100644
 --- a/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c
 +++ b/openair1/PHY/CODING/nrLDPC_coding/nrLDPC_coding_segment/nrLDPC_coding_segment_decoder.c
-@@ -279,18 +279,46 @@ int nrLDPC_prepare_TB_decoding(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_de
-   return nrLDPC_TB_decoding_parameters->C;
- }
+@@ -32,6 +32,30 @@
+ #include "nfapi/open-nFAPI/nfapi/public_inc/nfapi_interface.h"
+ #include "nfapi/open-nFAPI/nfapi/public_inc/nfapi_nr_interface.h"
  
--int32_t nrLDPC_coding_init(void)
--{
--  return 0;
--}
-+#define VISUALIZE_STATS
- 
--int32_t nrLDPC_coding_shutdown(void)
--{
--  return 0;
-+#ifdef VISUALIZE_STATS
-+#include <unistd.h>
-+#include <pthread.h>
-+#include <time.h>
-+
-+#define TIMESTAMP_CLOCK_SOURCE CLOCK_MONOTONIC
-+
-+#ifndef LDPC_DECODER_NAME
-+#define LDPC_DECODER_NAME "LDPC decoder"
++#ifdef LDPC_BATCH_DECODER
++// Batch decoding: the thread pool tasks only prepare the LLRs of their segment.
++// The library that compiles this file with LDPC_BATCH_DECODER then decodes all
++// segments of a transport block with one call. Segment i has its LLRs at
++// llr + i * llr_stride and its decoded bits at out + i * out_stride; success[i]
++// tells if it passed the check.
++int32_t LDPCdecoder_batch(t_nrLDPC_dec_params *p_decParams,
++                          uint32_t num,
++                          int8_t *llr,
++                          size_t llr_stride,
++                          int8_t *out,
++                          size_t out_stride,
++                          bool *success,
++                          decode_abort_t *ab);
++// start and stop of the decoder of the library
++LDPC_initfunc_t LDPCinit;
++LDPC_shutdownfunc_t LDPCshutdown;
++#define LDPC_BATCH_LLR_STRIDE (68 * 384 + 64)
++#define LDPC_BATCH_OUT_STRIDE (68 * 384 / 8 + 64)
++static __thread int8_t *batch_llr;
++static __thread int8_t *batch_out;
++static __thread int batch_capacity;
 +#endif
 +
-+static frame_t shared_log_frame;
-+
-+struct TimeMeasurements {
-+    unsigned long long avg_ns;
-+    unsigned long long max_ns;
-+    size_t count;
-+};
-+static __thread struct TimeMeasurements decode_time = {};
-+static __thread struct TimeMeasurements decode_per_segment_time = {};
-+
-+static unsigned add_measurement(struct TimeMeasurements* time, unsigned long long time_ns, size_t max_samples) {
-+    if (++time->count > max_samples)
-+        time->count = max_samples;
-+    time->avg_ns = (unsigned long long)((long long)time->avg_ns + (long long)(time_ns - time->avg_ns) / (int) time->count);
-+    if (time_ns > time->max_ns)
-+        time->max_ns = time_ns;
-+    return time->count;
- }
+ /**
+  * \typedef nrLDPC_decoding_parameters_t
+  * \struct nrLDPC_decoding_parameters_s
+@@ -89,6 +113,10 @@ typedef struct nrLDPC_decoding_parameters_s {
+   task_ans_t *ans;
+ 
+   time_single_t ts_ldpc_decode;
++#ifdef LDPC_BATCH_DECODER
++  int8_t *batch_llr; // where the task writes the LLRs of this segment
++  bool prepared; // set by the task when the LLRs are ready
 +#endif
+ } nrLDPC_decoding_parameters_t;
+ 
+ static void nr_process_decode_segment(void *arg)
+@@ -103,7 +131,9 @@ static void nr_process_decode_segment(void *arg)
+   const int rv_index = rdata->rv_index;
+   const uint8_t Kc = rdata->Kc;
+   short *ulsch_llr = rdata->llr;
++#ifndef LDPC_BATCH_DECODER
+   int8_t llrProcBuf[OAI_LDPC_DECODER_MAX_NUM_LLR] __attribute__((aligned(32)));
++#endif
+ 
+   ////////////////////////////////////////////////////////////////////////////////////////////
+   ///////////////////////////////// nr_deinterleaving_ldpc ///////////////////////////////////
+@@ -167,8 +197,13 @@ static void nr_process_decode_segment(void *arg)
+   memcpy(z + K, rdata->d + (K - 2 * rdata->Z), (Kc * rdata->Z - K) * sizeof(*z));
+   // Saturate coded bits before decoding into 8 bits values
+   simde__m128i *pv = (simde__m128i *)&z;
++#ifdef LDPC_BATCH_DECODER
++  int8_t *l = rdata->batch_llr;
++  simde__m128i *pl = (simde__m128i *)l;
++#else
+   int8_t l[68 * 384 + 16] __attribute__((aligned(16)));
+   simde__m128i *pl = (simde__m128i *)&l;
++#endif
+   for (int i = 0, j = 0; j < ((Kc * rdata->Z) >> 4) + 1; i += 2, j++) {
+     pl[j] = simde_mm_packs_epi16(pv[i], pv[i + 1]);
+   }
+@@ -178,6 +213,10 @@ static void nr_process_decode_segment(void *arg)
+   ///////////////////////////////////// nrLDPC_decoder /////////////////////////////////////
+   //////////////////////////////////////////////////////////////////////////////////////////
+ 
++#ifdef LDPC_BATCH_DECODER
++  // the segments of the transport block are decoded together once all tasks completed
++  rdata->prepared = true;
++#else
+   ////////////////////////////////// pl =====> llrProcBuf //////////////////////////////////
+   start_single_meas(&rdata->ts_ldpc_decode);
+   int decodeIterations = LDPCdecoder(p_decoderParms, l, (uint8_t *)llrProcBuf, NULL, rdata->abort_decode);
+@@ -191,6 +230,7 @@ static void nr_process_decode_segment(void *arg)
+     *rdata->decodeSuccess = false;
+   }
+   stop_single_meas(&rdata->ts_ldpc_decode);
++#endif
+ 
+   // Task completed
+   completed_task_ans(rdata->ans);
+@@ -213,6 +253,10 @@ int nrLDPC_prepare_TB_decoding(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_de
+     nrLDPC_decoding_parameters_t *rdata = &((nrLDPC_decoding_parameters_t *)t_info->buf)[t_info->len];
+     DevAssert(t_info->len < t_info->cap);
+     rdata->ans = t_info->ans;
++#ifdef LDPC_BATCH_DECODER
++    rdata->batch_llr = batch_llr + (size_t)t_info->len * LDPC_BATCH_LLR_STRIDE;
++    rdata->prepared = false;
++#endif
+     t_info->len += 1;
+     int llr_offset;
+     if (r < nrLDPC_TB_decoding_parameters->first_rE2) {
+@@ -260,12 +304,21 @@ int nrLDPC_prepare_TB_decoding(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_de
+ 
+ int32_t nrLDPC_coding_init(int max_num_pxsch)
+ {
++#ifdef LDPC_BATCH_DECODER
++  // the worker threads do not decode: start the decoder of the library here
++  return LDPCinit();
++#else
+   return 0;
++#endif
+ }
+ 
+ int32_t nrLDPC_coding_shutdown(void)
+ {
++#ifdef LDPC_BATCH_DECODER
++  return LDPCshutdown();
++#else
+   return 0;
++#endif
+ }
  
  int32_t nrLDPC_coding_decoder(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_decoding_parameters)
- {
-+#ifdef VISUALIZE_STATS
-+  struct timespec ts_begin, ts_end;
-+  clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_begin );
+@@ -276,6 +329,16 @@ int32_t nrLDPC_coding_decoder(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_dec
+     nbSegments += nrLDPC_TB_decoding_parameters->C;
+   }
+   nrLDPC_decoding_parameters_t arr[nbSegments];
++#ifdef LDPC_BATCH_DECODER
++  if (nbSegments > batch_capacity) {
++    free(batch_llr);
++    free(batch_out);
++    batch_llr = aligned_alloc(64, (size_t)nbSegments * LDPC_BATCH_LLR_STRIDE);
++    batch_out = aligned_alloc(64, (size_t)nbSegments * LDPC_BATCH_OUT_STRIDE);
++    AssertFatal(batch_llr && batch_out, "no memory for %d LDPC segments\n", nbSegments);
++    batch_capacity = nbSegments;
++  }
 +#endif
-+
-   int nbSegments = 0;
-   for (int pusch_id = 0; pusch_id < nrLDPC_slot_decoding_parameters->nb_TBs; pusch_id++) {
-     nrLDPC_TB_decoding_parameters_t *nrLDPC_TB_decoding_parameters = &nrLDPC_slot_decoding_parameters->TBs[pusch_id];
-@@ -308,6 +336,21 @@ int32_t nrLDPC_coding_decoder(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_dec
+   task_ans_t ans;
+   init_task_ans(&ans, nbSegments);
+   thread_info_tm_t t_info = {.buf = (uint8_t *)arr, .len = 0, .cap = nbSegments, .ans = &ans};
+@@ -287,6 +350,40 @@ int32_t nrLDPC_coding_decoder(nrLDPC_slot_decoding_parameters_t *nrLDPC_slot_dec
    // Execute thread pool tasks
    join_task_ans(t_info.ans);
  
-+#ifdef VISUALIZE_STATS
-+  clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_end );
-+  unsigned long long time_ns = ts_end.tv_nsec - ts_begin.tv_nsec + 1000000000ll * (ts_end.tv_sec - ts_begin.tv_sec);
-+  (void) add_measurement(&decode_time, time_ns, 500);
-+  (void) add_measurement(&decode_per_segment_time, time_ns / nbSegments, 500);
-+  // stats
-+  frame_t prev_frame = *(frame_t volatile*) &shared_log_frame; // may be changed concurrently, re-checked with atomic below
-+  frame_t frame = nrLDPC_slot_decoding_parameters->frame;
-+  if (/*(slot == 0) &&*/ (frame & 127) == 0 && (prev_frame != frame)) {
-+    if (__atomic_compare_exchange(&shared_log_frame, &prev_frame, &frame, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-+      LOG_I(NR_PHY, LDPC_DECODER_NAME ": %9.2f us (%9.2f us / seg)\n\n", decode_time.avg_ns / 1000.0, decode_per_segment_time.avg_ns / 1000.0);
++#ifdef LDPC_BATCH_DECODER
++  // one decoder call per transport block: its segments share base graph and lifting size
++  for (int pusch_id = 0, first = 0; pusch_id < nrLDPC_slot_decoding_parameters->nb_TBs; pusch_id++) {
++    nrLDPC_TB_decoding_parameters_t *TB = &nrLDPC_slot_decoding_parameters->TBs[pusch_id];
++    nrLDPC_decoding_parameters_t *seg = &arr[first];
++    int8_t *out = batch_out + (size_t)first * LDPC_BATCH_OUT_STRIDE;
++    bool success[TB->C];
++    bool prepared = true;
++    for (int r = 0; r < TB->C; r++)
++      prepared &= seg[r].prepared;
++    if (prepared) {
++      start_single_meas(&seg[0].ts_ldpc_decode);
++      LDPCdecoder_batch(&seg[0].decoderParms,
++                        TB->C,
++                        batch_llr + (size_t)first * LDPC_BATCH_LLR_STRIDE,
++                        LDPC_BATCH_LLR_STRIDE,
++                        out,
++                        LDPC_BATCH_OUT_STRIDE,
++                        success,
++                        TB->abort_decode);
++      stop_single_meas(&seg[0].ts_ldpc_decode);
 +    }
++    for (int r = 0; r < TB->C; r++) {
++      if (prepared && success[r])
++        memcpy(seg[r].c, out + (size_t)r * LDPC_BATCH_OUT_STRIDE, seg[r].K >> 3);
++      else
++        memset(seg[r].c, 0, seg[r].K >> 3);
++      *seg[r].decodeSuccess = prepared && success[r];
++      seg[r].ts_ldpc_decode = seg[0].ts_ldpc_decode; // the time of the batch
++    }
++    first += TB->C;
 +  }
 +#endif
 +
+   size_t r_t_info = 0;
    for (int pusch_id = 0; pusch_id < nrLDPC_slot_decoding_parameters->nb_TBs; pusch_id++) {
      nrLDPC_TB_decoding_parameters_t *nrLDPC_TB_decoding_parameters = &nrLDPC_slot_decoding_parameters->TBs[pusch_id];
-     for (int r = 0; r < nrLDPC_TB_decoding_parameters->C; r++) {
-diff --git a/openair1/PHY/CODING/nrLDPC_decoder/nrLDPC_decoder.c b/openair1/PHY/CODING/nrLDPC_decoder/nrLDPC_decoder.c
-index d3b9a58da1..4e369950e7 100644
---- a/openair1/PHY/CODING/nrLDPC_decoder/nrLDPC_decoder.c
-+++ b/openair1/PHY/CODING/nrLDPC_decoder/nrLDPC_decoder.c
-@@ -164,6 +164,11 @@ int32_t LDPCinit()
-   return 0;
- }
- 
-+int32_t LDPCthreadinit()
-+{
-+  return 0;
-+}
-+
- int32_t LDPCshutdown()
- {
-   return 0;
-diff --git a/openair1/PHY/CODING/nrLDPC_defs.h b/openair1/PHY/CODING/nrLDPC_defs.h
-index 9abb048d83..cfb766c953 100644
---- a/openair1/PHY/CODING/nrLDPC_defs.h
-+++ b/openair1/PHY/CODING/nrLDPC_defs.h
-@@ -74,6 +74,7 @@ typedef struct {
- } encoder_implemparams_t;
- 
- typedef int32_t(LDPC_initfunc_t)(void);
-+typedef int32_t(LDPC_threadinitfunc_t)(void);
- typedef int32_t(LDPC_shutdownfunc_t)(void);
- 
- // decoder interface
-diff --git a/openair1/PHY/CODING/nrLDPC_extern.h b/openair1/PHY/CODING/nrLDPC_extern.h
-index 7c4287d3f1..ba9b9a48e6 100644
---- a/openair1/PHY/CODING/nrLDPC_extern.h
-+++ b/openair1/PHY/CODING/nrLDPC_extern.h
-@@ -26,6 +26,7 @@
- /* ldpc coder/decoder API*/
- typedef struct ldpc_interface_s {
-   LDPC_initfunc_t *LDPCinit;
-+  LDPC_threadinitfunc_t *LDPCthreadinit;
-   LDPC_shutdownfunc_t *LDPCshutdown;
-   LDPC_decoderfunc_t *LDPCdecoder;
-   LDPC_encoderfunc_t *LDPCencoder;
-diff --git a/openair1/PHY/CODING/nrLDPC_load.c b/openair1/PHY/CODING/nrLDPC_load.c
-index 0316ebadc5..8d3ba6339e 100644
---- a/openair1/PHY/CODING/nrLDPC_load.c
-+++ b/openair1/PHY/CODING/nrLDPC_load.c
-@@ -54,6 +54,7 @@ int load_LDPClib(char *version, ldpc_interface_t *itf)
-   }
-   /* function description array, to be used when loading the encoding/decoding shared lib */
-   loader_shlibfunc_t shlib_fdesc[] = {{.fname = "LDPCinit"},
-+                                      {.fname = "LDPCthreadinit"},
-                                       {.fname = "LDPCshutdown"},
-                                       {.fname = "LDPCdecoder"},
-                                       {.fname = "LDPCencoder"}};
-@@ -61,9 +62,10 @@ int load_LDPClib(char *version, ldpc_interface_t *itf)
-   ret = load_module_version_shlib(libname, version, shlib_fdesc, sizeofArray(shlib_fdesc), NULL);
-   AssertFatal((ret >= 0), "Error loading ldpc decoder");
-   itf->LDPCinit = (LDPC_initfunc_t *)shlib_fdesc[0].fptr;
--  itf->LDPCshutdown = (LDPC_shutdownfunc_t *)shlib_fdesc[1].fptr;
--  itf->LDPCdecoder = (LDPC_decoderfunc_t *)shlib_fdesc[2].fptr;
--  itf->LDPCencoder = (LDPC_encoderfunc_t *)shlib_fdesc[3].fptr;
-+  itf->LDPCthreadinit = (LDPC_threadinitfunc_t *)shlib_fdesc[1].fptr;
-+  itf->LDPCshutdown = (LDPC_shutdownfunc_t *)shlib_fdesc[2].fptr;
-+  itf->LDPCdecoder = (LDPC_decoderfunc_t *)shlib_fdesc[3].fptr;
-+  itf->LDPCencoder = (LDPC_encoderfunc_t *)shlib_fdesc[4].fptr;
- 
-   AssertFatal(itf->LDPCinit() == 0, "error starting LDPC library %s %s\n", libname, version);
- 
 diff --git a/openair1/PHY/INIT/nr_init.c b/openair1/PHY/INIT/nr_init.c
-index 60bc63dac4..0d97317281 100644
+index e18f1aa4c4..56b1a5b86c 100644
 --- a/openair1/PHY/INIT/nr_init.c
 +++ b/openair1/PHY/INIT/nr_init.c
-@@ -43,6 +43,8 @@
- #include "PHY/NR_REFSIG/ul_ref_seq_nr.h"
+@@ -26,6 +26,7 @@
  #include <string.h>
  #include "nfapi/open-nFAPI/fapi/inc/nr_fapi_p5_utils.h"
+ #include "nr_phy_common.h"
 +#include "plugins/common/src/plugins.h"
-+
  
- int l1_north_init_gNB()
- {
-@@ -99,6 +101,22 @@ void reset_active_stats(PHY_VARS_gNB *gNB, int frame)
+ #ifdef LDPC_CUDA
+ #include "PHY/gpu_compat.h"
+@@ -91,6 +92,22 @@ void reset_active_stats(PHY_VARS_gNB *gNB, int frame)
    }
  }
  
-+extern void (*initThreadHook)();
 +static void (*prev_initThreadHook)() = NULL;
 +
-+void worker_thread_init() {
-+    if (prev_initThreadHook)
-+        prev_initThreadHook();
++static void worker_thread_init()
++{
++  if (prev_initThreadHook)
++    prev_initThreadHook();
 +
-+    for (int inst = 0; inst < RC.nb_nr_L1_inst; inst++) {
-+        PHY_VARS_gNB *gNB = RC.gNB[inst];
-+        if (gNB->nrLDPC_coding_interface.nrLDPC_coding_threadinit)
-+            gNB->nrLDPC_coding_interface.nrLDPC_coding_threadinit();
-+    }
++  for (int inst = 0; inst < RC.nb_nr_L1_inst; inst++) {
++    PHY_VARS_gNB *gNB = RC.gNB[inst];
++    if (gNB->nrLDPC_coding_interface.nrLDPC_coding_threadinit)
++      gNB->nrLDPC_coding_interface.nrLDPC_coding_threadinit();
++  }
 +
-+    worker_thread_plugin_init();
++  worker_thread_plugin_init();
 +}
 +
  void phy_init_nr_gNB(PHY_VARS_gNB *gNB)
  {
    // shortcuts
-@@ -138,6 +156,12 @@ void phy_init_nr_gNB(PHY_VARS_gNB *gNB)
-   int ret_loader = load_nrLDPC_coding_interface(NULL, &gNB->nrLDPC_coding_interface);
+@@ -159,6 +176,12 @@ void phy_init_nr_gNB(PHY_VARS_gNB *gNB)
+   int ret_loader = load_nrLDPC_coding_interface(NULL, &gNB->nrLDPC_coding_interface, 16 * gNB->max_nb_pusch);
    AssertFatal(ret_loader == 0, "error loading LDPC library\n");
  
-+  // now everyting is initialized for worker thread modules
++  // everything needed by the worker thread modules is initialized, the gNB thread pool is created later
 +  if (initThreadHook != &worker_thread_init) {
-+      prev_initThreadHook = initThreadHook;
-+      initThreadHook = &worker_thread_init;
++    prev_initThreadHook = initThreadHook;
++    initThreadHook = &worker_thread_init;
 +  }
 +
-   gNB->max_nb_pdsch = MAX_MOBILES_PER_GNB;
-   init_delay_table(fp->ofdm_symbol_size, MAX_DELAY_COMP, NR_MAX_OFDM_SYMBOL_SIZE, fp->delay_table);
-   init_delay_table(128, MAX_DELAY_COMP, 128, fp->delay_table128);
-@@ -184,8 +208,8 @@ void phy_init_nr_gNB(PHY_VARS_gNB *gNB)
-     for (int j = 0; j < Ptx; j++)
-       common_vars->txdataF[i][j] = (c16_t*)malloc16_clear(fp->samples_per_frame_wCP * sizeof(c16_t));
-   }
--  common_vars->debugBuff = (int32_t*)malloc16_clear(fp->samples_per_frame*sizeof(int32_t)*100);	
--  common_vars->debugBuff_sample_offset = 0; 
-+  common_vars->debugBuff = (int32_t*)malloc16_clear(fp->samples_per_frame*sizeof(int32_t)*100);
-+  common_vars->debugBuff_sample_offset = 0;
+   init_DLSCH_struct(gNB);
  
-   // PRACH
-   prach_vars->rxsigF = (int16_t **)malloc16_clear(Prx*sizeof(int16_t*));
-@@ -286,6 +310,7 @@ void phy_free_nr_gNB(PHY_VARS_gNB *gNB)
+   /* Do NOT allocate per-antenna rxdataF: the gNB gets a pointer to the
+@@ -277,6 +300,8 @@ void phy_free_nr_gNB(PHY_VARS_gNB *gNB)
+   free(gNB->pusch_vars);
  
    free_nrLDPC_coding_interface(&gNB->nrLDPC_coding_interface);
- 
++
 +  free_plugins();
  }
  
- //Adding nr_schedule_handler
-@@ -368,7 +393,7 @@ void nr_phy_config_request(NR_PHY_Config_t *phy_config)
+ void nr_phy_config_request_sim(PHY_VARS_gNB *gNB,
+diff --git a/openair1/PHY/NR_ESTIMATION/nr_ul_channel_estimation.c b/openair1/PHY/NR_ESTIMATION/nr_ul_channel_estimation.c
+index 7eff57fa27..5d224a1321 100644
+--- a/openair1/PHY/NR_ESTIMATION/nr_ul_channel_estimation.c
++++ b/openair1/PHY/NR_ESTIMATION/nr_ul_channel_estimation.c
+@@ -22,6 +22,7 @@
+ #include "nr_phy_common.h"
+ #include "openair1/PHY/TOOLS/phy_scope_interface.h"
+ #include "T.h"
++#include "plugins/rf_lab/src/chest_plugin.h"
  
-   uint64_t dl_bw_khz = (12*gNB_config->carrier_config.dl_grid_size[gNB_config->ssb_config.scs_common.value].value)*(15<<gNB_config->ssb_config.scs_common.value);
-   fp->dl_CarrierFreq = ((dl_bw_khz>>1) + gNB_config->carrier_config.dl_frequency.value)*1000 ;
--  
-+
-   uint64_t ul_bw_khz = (12*gNB_config->carrier_config.ul_grid_size[gNB_config->ssb_config.scs_common.value].value)*(15<<gNB_config->ssb_config.scs_common.value);
-   fp->ul_CarrierFreq = ((ul_bw_khz>>1) + gNB_config->carrier_config.uplink_frequency.value)*1000 ;
+ //#define DEBUG_CH
+ //#define DEBUG_PUSCH
+@@ -112,7 +113,31 @@ static void nr_pusch_antenna_processing(void *arg)
+     LOG_I(PHY, "ul_ch addr %p \n", ul_ch);
+ #endif
  
-@@ -385,7 +410,7 @@ void nr_phy_config_request(NR_PHY_Config_t *phy_config)
-         (unsigned long long)fp->ul_CarrierFreq);
- 
-   nr_init_frame_parms(gNB_config, fp);
--  
-+
- 
-   if (RC.gNB[Mod_id]->configured == 1) {
-     LOG_E(PHY,"Already gNB already configured, do nothing\n");
-@@ -457,7 +482,7 @@ void init_nr_transport(PHY_VARS_gNB *gNB)
-         if(cfg->tdd_table.max_tdd_periodicity_list[i].max_num_of_symbol_per_slot_list[j].slot_config.value == 1) { // UL symbol
-           nb_ul_slots_period++;
-           break;
--        }  
-+        }
-       }
+-    if (pusch_pdu->dmrs_config_type == pusch_dmrs_type1 && chest_freq == 0) {
++    // Hot-swappable channel estimator (plugins/rf_lab, loaded with --loader.chest.shlibversion _hotswap):
++    // replaces the DMRS type 1 estimator below
++    const bool chest_loaded = chest_interface.get != NULL;
++    const chest_fn_t chest_fn = (chest_loaded && pusch_pdu->dmrs_config_type == pusch_dmrs_type1 && delta == 0
++                                 && pusch_pdu->nrOfLayers == 1 && pusch_pdu->transform_precoding == transformPrecoder_disabled)
++                                    ? chest_interface.get()
++                                    : NULL;
++    struct timespec chest_start = {0}, chest_end;
++    if (chest_loaded)
++      clock_gettime(CLOCK_MONOTONIC, &chest_start);
++    if (chest_fn) {
++      chest_interface.estimate(chest_fn,
++                               (const int16_t *)pilot,
++                               (const int16_t *)rxdataF,
++                               k0,
++                               symbolSize,
++                               nb_rb_pusch,
++                               (int16_t *)ul_ch,
++                               max_ch,
++                               &noise_amp2,
++                               &nest_count);
++      // the delay is still needed for the timing advance
++      c16_t ch_estimates_time[frame_parms->ofdm_symbol_size] __attribute__((aligned(32)));
++      nr_est_delay(frame_parms->ofdm_symbol_size, ul_ch, ch_estimates_time, delay);
++    } else if (pusch_pdu->dmrs_config_type == pusch_dmrs_type1 && chest_freq == 0) {
+       c16_t *pil = pilot;
+       int re_offset = k0;
+       LOG_D(PHY, "PUSCH estimation DMRS type 1, Freq-domain interpolation");
+@@ -422,6 +447,12 @@ static void nr_pusch_antenna_processing(void *arg)
+ #endif
      }
-   }
-diff --git a/openair1/PHY/NR_TRANSPORT/nr_prach.c b/openair1/PHY/NR_TRANSPORT/nr_prach.c
-index 76d9b1185f..8a0b198bf6 100644
---- a/openair1/PHY/NR_TRANSPORT/nr_prach.c
-+++ b/openair1/PHY/NR_TRANSPORT/nr_prach.c
-@@ -132,9 +132,31 @@ int16_t find_nr_prach_ru(RU_t *ru,int frame,int slot, find_type_t type)
- void nr_fill_prach_ru(RU_t *ru, int SFN, int Slot, nfapi_nr_prach_pdu_t *prach_pdu, int *beam_id)
- {
-   int prach_id = find_nr_prach_ru(ru, SFN, Slot, SEARCH_EXIST_OR_FREE);
--  AssertFatal((prach_id >= 0) && (prach_id < NUMBER_OF_NR_PRACH_MAX),
--              "illegal or no prach_id found!!! prach_id %d\n",
--              prach_id);
-+
-+  // Handle full PRACH list gracefully - reuse oldest entry instead of crashing
-+  if (prach_id < 0 || prach_id >= NUMBER_OF_NR_PRACH_MAX) {
-+    LOG_W(PHY, "PRACH list full! Looking for oldest entry to reuse (frame %d, slot %d)\n", SFN, Slot);
-+
-+    pthread_mutex_lock(&ru->prach_list_mutex);
-+    // Find the oldest entry (smallest frame.slot combination)
-+    int oldest_id = 0;
-+    int oldest_frame = ru->prach_list[0].frame;
-+    int oldest_slot = ru->prach_list[0].slot;
-+
-+    for (int i = 1; i < NUMBER_OF_NR_RU_PRACH_MAX; i++) {
-+      if (ru->prach_list[i].frame < oldest_frame ||
-+          (ru->prach_list[i].frame == oldest_frame && ru->prach_list[i].slot < oldest_slot)) {
-+        oldest_id = i;
-+        oldest_frame = ru->prach_list[i].frame;
-+        oldest_slot = ru->prach_list[i].slot;
-+      }
+ 
++    // time of the active estimator: the hot-swapped one if it ran, OAI's own if none is active
++    if (chest_loaded && (chest_fn || !chest_interface.get())) {
++      clock_gettime(CLOCK_MONOTONIC, &chest_end);
++      chest_interface.record((chest_end.tv_sec - chest_start.tv_sec) * 1000000000ULL + chest_end.tv_nsec - chest_start.tv_nsec);
 +    }
 +
-+    prach_id = oldest_id;
-+    LOG_W(PHY, "Reusing PRACH entry %d (was frame %d, slot %d, now frame %d, slot %d)\n",
-+          prach_id, oldest_frame, oldest_slot, SFN, Slot);
-+    pthread_mutex_unlock(&ru->prach_list_mutex);
-+  }
- 
-   pthread_mutex_lock(&ru->prach_list_mutex);
-   ru->prach_list[prach_id].frame = SFN;
+ #ifdef DEBUG_PUSCH
+     ul_ch = &ul_ch_estimates[nl * num_sp_streams + aarx][symbol_offset];
+     for (int idxP = 0; idxP < ceil((float)nb_rb_pusch * 12 / 8); idxP++) {
 diff --git a/openair1/PHY/NR_TRANSPORT/nr_ulsch_demodulation.c b/openair1/PHY/NR_TRANSPORT/nr_ulsch_demodulation.c
-index bd4ee92284..3de50fb59c 100644
+index 324b8e1863..23ae0270d6 100644
 --- a/openair1/PHY/NR_TRANSPORT/nr_ulsch_demodulation.c
 +++ b/openair1/PHY/NR_TRANSPORT/nr_ulsch_demodulation.c
-@@ -3,6 +3,7 @@
- #include "nr_transport_proto.h"
- #include "PHY/impl_defs_top.h"
- #include "PHY/NR_TRANSPORT/nr_sch_dmrs.h"
+@@ -24,6 +24,8 @@
+ #include "T_messages_creator.h"
+ #include <sys/time.h>
+ #include "openair1/SCHED_NR/sched_nr.h"
++#include "plugins/neural_demapper/src/nr_demapper_extern.h"
 +#include "plugins/neural_receiver/src/nr_receiver_extern.h"
- #include "PHY/NR_REFSIG/dmrs_nr.h"
- #include "PHY/NR_REFSIG/ptrs_nr.h"
- #include "PHY/NR_ESTIMATION/nr_ul_estimation.h"
-@@ -195,7 +196,7 @@ static void nr_ulsch_scale_channel(int size_est,
+ 
+ #define NR_MAX_PUSCH_SCRAMBLING_STACK_BYTES (2 * 1024 * 1024) // 2MB
+ 
+@@ -246,6 +248,8 @@ static void inner_rx(PHY_VARS_gNB *gNB,
+                            rel15_ul->qam_mod_order);
+     nr_idft((int32_t *)&pusch_vars->rxdataF_comp[0][symbol * buffer_length], pusch_vars->ul_valid_re_per_slot[symbol]);
+   }
++  if (!llr) // a receiver plugin computed the LLRs, only the scope and T tracer data are needed
++    return;
+   /* PTRS processing and start_meas(ulsch_llr) now happen earlier, per upstream's ptrs refactor */
+   if (nb_layer == 2) {
+     if (gNB->pusch_mimo_rx != NR_PUSCH_RX_MMSE) {
+@@ -285,16 +289,33 @@ static void inner_rx(PHY_VARS_gNB *gNB,
+                           false);
+     }
+   }
+-  if (nb_layer != 2) // 2-layer 256QAM MMSE is now handled inside nr_compute_MMSE_llr above
+-    for (int aatx = 0; aatx < nb_layer; aatx++)
+-           nr_compute_llr(&pusch_vars->rxdataF_comp[aatx][symbol * buffer_length],
+-                     rxF_ch_maga[aatx],
+-                     rxF_ch_magb[aatx],
+-                     rxF_ch_magc[aatx],
+-                     llr[aatx],
+-                     pusch_vars->ul_valid_re_per_slot[symbol],
+-                     symbol,
+-                     rel15_ul->qam_mod_order);
++  if (nb_layer != 2) { // 2-layer 256QAM MMSE is now handled inside nr_compute_MMSE_llr above
++    for (int aatx = 0; aatx < nb_layer; aatx++) {
++      // START marker-compute-llr-start
++      // a demapper plugin returns 0 for the cases it does not handle, these use the default demapper
++      c16_t *rxdataF_comp = &pusch_vars->rxdataF_comp[aatx][symbol * buffer_length];
++      int handled = 0;
++      if (demapper_interface.compute_llr)
++        handled = demapper_interface.compute_llr(rxdataF_comp,
++                                                 rxF_ch_maga[aatx],
++                                                 rxF_ch_magb[aatx],
++                                                 rxF_ch_magc[aatx],
++                                                 llr[aatx],
++                                                 pusch_vars->ul_valid_re_per_slot[symbol],
++                                                 symbol,
++                                                 rel15_ul->qam_mod_order);
++      if (!handled)
++        nr_compute_llr(rxdataF_comp,
++                       rxF_ch_maga[aatx],
++                       rxF_ch_magb[aatx],
++                       rxF_ch_magc[aatx],
++                       llr[aatx],
++                       pusch_vars->ul_valid_re_per_slot[symbol],
++                       symbol,
++                       rel15_ul->qam_mod_order);
++      // END marker-compute-llr-end
++    }
++  }
+ }
+ 
+ typedef struct {
+@@ -492,7 +513,10 @@ typedef struct puschSymbolProc_s {
+   const nfapi_nr_pusch_pdu_t *rel15_ul;
+   NR_gNB_PUSCH *pusch_vars;
+   nr_uci_mapping_t *map_uci;
++  int ulsch_id;
++  frame_t frame;
+   int slot;
++  bool use_receiver_plugin;
+   int startSymbol;
+   int numSymbols;
+   uint32_t nvar;
+@@ -622,6 +646,27 @@ static void symbol_unscrambling_demux(puschSymbolProc_t *rdata, int ue_idx, int
    }
  }
  
--static int get_nb_re_pusch (NR_DL_FRAME_PARMS *frame_parms, nfapi_nr_pusch_pdu_t *rel15_ul,int symbol) 
-+static int get_nb_re_pusch (NR_DL_FRAME_PARMS *frame_parms, nfapi_nr_pusch_pdu_t *rel15_ul,int symbol)
++static int receiver_plugin_compute_llr(puschSymbolProc_t *rdata, int soffset, c16_t **rxF, c16_t **ul_ch, int16_t *llr)
++{
++  NR_gNB_PUSCH *pusch_vars = rdata->pusch_vars;
++  return receiver_interface.compute_llr(rdata->gNB,
++                                        rdata->ulsch_id,
++                                        rdata->slot,
++                                        rdata->frame,
++                                        rdata->frame_parms,
++                                        pusch_vars,
++                                        rdata->rel15_ul,
++                                        rxF,
++                                        ul_ch,
++                                        llr,
++                                        soffset,
++                                        pusch_vars->ul_valid_re_per_slot,
++                                        rdata->startSymbol,
++                                        rdata->numSymbols,
++                                        pusch_vars->log2_maxh + rdata->layers_attenuation,
++                                        rdata->nvar);
++}
++
+ static void nr_pusch_symbol_processing(void *arg)
  {
-   uint8_t dmrs_symbol_flag = (rel15_ul->ul_dmrs_symb_pos >> symbol) & 0x01;
-   if (dmrs_symbol_flag == 1) {
-@@ -257,11 +258,11 @@ static void nr_ulsch_channel_compensation(uint32_t buffer_length,
-       simde__m256i *rxF_256 = (simde__m256i *)rxFext[aarx];
-       simde__m256i *chF_256 = (simde__m256i *)chFext[aatx][aarx];
- 
--      for (int i = 0; i < buffer_length >> 3; i++) 
-+      for (int i = 0; i < buffer_length >> 3; i++)
-       {
--        // MRC        
-+        // MRC
-         simde__m256i comp = oai_mm256_cpx_mult_conj(chF_256[i], rxF_256[i], output_shift);
--        rxComp_256[i] = simde_mm256_add_epi16(rxComp_256[i], comp); 
-+        rxComp_256[i] = simde_mm256_add_epi16(rxComp_256[i], comp);
- 
-         if (mod_order > 2) {
-           simde__m256i mag = oai_mm256_smadd(chF_256[i], chF_256[i], output_shift); // |h|^2
-@@ -276,7 +277,7 @@ static void nr_ulsch_channel_compensation(uint32_t buffer_length,
- 
-           if (mod_order > 6)
-             rxF_ch_magc_256[i] = simde_mm256_add_epi16(rxF_ch_magc_256[i], simde_mm256_mulhrs_epi16(mag, QAM_ampc_256));
--        }        
-+        }
-       }
-       if (nb_layers > 1) {
-         for (int atx = 0; atx < nrOfLayers; atx++) {
-@@ -786,7 +787,7 @@ static uint8_t nr_ulsch_mmse_2layers(int **rxdataF_comp,
-   simde__m128i *after_mf_b_128 = (simde__m128i *)af_mf_01;
-   simde__m128i *after_mf_c_128 = (simde__m128i *)af_mf_10;
-   simde__m128i *after_mf_d_128 = (simde__m128i *)af_mf_11;
--  
-+
-   simde__m128i *rxdataF_comp128_0 = (simde__m128i *)&rxdataF_comp[0][symbol * buffer_length];
-   simde__m128i *rxdataF_comp128_1 = (simde__m128i *)&rxdataF_comp[nb_rx_ant][symbol * buffer_length];
- 
-@@ -941,7 +942,7 @@ static void inner_rx(PHY_VARS_gNB *gNB,
-                            soffset+(symbol * frame_parms->ofdm_symbol_size),
-                            dmrs_symbol * frame_parms->ofdm_symbol_size,
-                            aarx,
--                           dmrs_symbol_flag, 
-+                           dmrs_symbol_flag,
-                            rel15_ul,
-                            frame_parms);
- #if T_TRACER
-@@ -1057,6 +1058,7 @@ typedef struct puschSymbolProc_s {
-   int numSymbols;
-   int16_t *llr;
-   int16_t *scramblingSequence;
-+  frame_t frame;
-   uint32_t nvar;
-   int beam_nb;
-   task_ans_t *ans;
-@@ -1073,53 +1075,106 @@ static void nr_pusch_symbol_processing(void *arg)
-   nfapi_nr_pusch_pdu_t *rel15_ul = rdata->rel15_ul;
-   int ulsch_id = rdata->ulsch_id;
+   puschSymbolProc_t *rdata=(puschSymbolProc_t*)arg;
+@@ -630,31 +675,62 @@ static void nr_pusch_symbol_processing(void *arg)
+   const nfapi_nr_pusch_pdu_t *rel15_ul = rdata->rel15_ul;
    int slot = rdata->slot;
-+  frame_t frame = rdata->frame;
-   NR_gNB_PUSCH *pusch_vars = &gNB->pusch_vars[ulsch_id];
-+  int decoding_handled = 0, output_capture_requested = 0;
-+  int rx_plugin_enabled = receiver_interface.compute_llr && (!receiver_interface.symbols_requested || receiver_interface.symbols_requested(frame_parms));
-+  if (rx_plugin_enabled && !(rel15_ul->pdu_bit_map & PUSCH_PDU_BITMAP_PUSCH_PTRS)) {
-+    // not supported with custom receiver plugin
-+    AssertFatal(!(rel15_ul->nrOfLayers == 1 && rel15_ul->transform_precoding == transformPrecoder_enabled && rel15_ul->qam_mod_order <= 6), "Unsupported code path");
+   NR_gNB_PUSCH *pusch_vars = rdata->pusch_vars;
++  int soffset = (slot % RU_RX_SLOT_DEPTH) * frame_parms->symbols_per_slot * frame_parms->ofdm_symbol_size;
 +
-+    int soffset = (slot % RU_RX_SLOT_DEPTH) * frame_parms->symbols_per_slot * frame_parms->ofdm_symbol_size;
-+    decoding_handled = receiver_interface.compute_llr(gNB,
-+                                   ulsch_id,
-+                                   slot,
-+                                   frame,
-+                                   frame_parms,
-+                                   pusch_vars,
-+                                   rel15_ul,
-+                                   gNB->common_vars.rxdataF[rdata->beam_nb],
-+                                   (c16_t**)gNB->pusch_vars[ulsch_id].ul_ch_estimates,
-+                                   rdata->llr, // symbol indexing: &llrs[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers],
-+                                   soffset,
-+                                   gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot,
-+                                   rdata->startSymbol,
-+                                   rdata->numSymbols,
-+                                   gNB->pusch_vars[ulsch_id].log2_maxh,
-+                                   rdata->nvar);
-+    if (decoding_handled == -1) {
-+        decoding_handled = 0;
-+        output_capture_requested = 1;
++  // A receiver plugin computes the LLRs of all symbols of the task: ul_valid_re_per_slot[symbol] * Qm * nrOfLayers LLRs at
++  // llr_offset[symbol] * nrOfLayers. It returns 1 if it computed them, 0 to use the default receiver, and -1 to use the
++  // default receiver and get its unscrambled LLRs in a second call without rxF and ul_ch.
++  int plugin_llrs_len = 0;
++  if (rdata->use_receiver_plugin) {
++    for (int s = rdata->startSymbol; s < rdata->startSymbol + rdata->numSymbols; s++) {
++      int end = pusch_vars->llr_offset[s] + pusch_vars->ul_valid_re_per_slot[s] * rel15_ul->qam_mod_order;
++      plugin_llrs_len = max(plugin_llrs_len, end * rel15_ul->nrOfLayers);
 +    }
 +  }
-   for (int symbol = rdata->startSymbol; symbol < rdata->startSymbol + rdata->numSymbols; symbol++) {
-     if (gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot[symbol] == 0) 
-       continue;
-     int soffset = (slot % RU_RX_SLOT_DEPTH) * frame_parms->symbols_per_slot * frame_parms->ofdm_symbol_size;
-     int buffer_length = ceil_mod(pusch_vars->ul_valid_re_per_slot[symbol] * NR_NB_SC_PER_RB, 16);
-+    int nb_re_pusch = gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot[symbol];
++  int16_t plugin_llrs[max(plugin_llrs_len, 1)] __attribute__((aligned(32)));
++  int plugin_ret = 0;
++  if (rdata->use_receiver_plugin)
++    plugin_ret = receiver_plugin_compute_llr(rdata,
++                                             soffset,
++                                             gNB->common_vars.rxdataF + rdata->ant_port_start,
++                                             (c16_t **)pusch_vars->ul_ch_estimates,
++                                             plugin_llrs);
++  bool debug_rx = gNB->scopeData != NULL;
++#if T_TRACER
++  debug_rx |= T_ACTIVE(T_GNB_PHY_UL_FD_PUSCH_IQ) || T_ACTIVE(T_GNB_PHY_UL_FD_CHAN_EST_DMRS_INTERPL);
++#endif
 +
-     int16_t llrs[rel15_ul->nrOfLayers][ceil_mod(buffer_length * rel15_ul->qam_mod_order, 64)];
+   for (int symbol = rdata->startSymbol; symbol < rdata->startSymbol + rdata->numSymbols; symbol++) {
+     if (pusch_vars->ul_valid_re_per_slot[symbol] == 0)
+       continue;
+-    int soffset = (slot % RU_RX_SLOT_DEPTH) * frame_parms->symbols_per_slot * frame_parms->ofdm_symbol_size;
++    int16_t *plugin_llrs_symbol = plugin_ret ? &plugin_llrs[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers] : NULL;
++    int plugin_llrs_symbol_len = pusch_vars->ul_valid_re_per_slot[symbol] * rel15_ul->nrOfLayers * rel15_ul->qam_mod_order;
+     int buffer_length = ceil_mod(pusch_vars->ul_valid_re_per_slot[symbol] * NR_NB_SC_PER_RB, 16);
+     int16_t llrs[rel15_ul->nrOfLayers][ceil_mod(buffer_length * rel15_ul->qam_mod_order, 64)] __attribute__((aligned(32)));
      int16_t *llrss[rel15_ul->nrOfLayers];
      for (int l = 0; l < rel15_ul->nrOfLayers; l++)
        llrss[l] = llrs[l];
  
 -    inner_rx(gNB,
--             ulsch_id,
 -             slot,
 -             frame_parms,
 -             pusch_vars,
 -             rel15_ul,
--             gNB->common_vars.rxdataF[rdata->beam_nb],
--             (c16_t **)gNB->pusch_vars[ulsch_id].ul_ch_estimates,
+-             gNB->common_vars.rxdataF + rdata->ant_port_start,
 -             llrss,
 -             soffset,
--             gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot[symbol],
 -             symbol,
--             gNB->pusch_vars[ulsch_id].log2_maxh,
+-             pusch_vars->log2_maxh + rdata->layers_attenuation,
 -             rdata->nvar,
+-             rdata->ptrs_symb_pos,
+-             rdata->ptrs_cpe[symbol],
 -             rdata->rxFext_slot_mem,
 -             rdata->pusch_ch_est_dmrs_interpl_slot_mem);
--
--    int nb_re_pusch = gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot[symbol];
--    // layer de-mapping
--    int16_t *llr_ptr = llrs[0];
--    if (rel15_ul->nrOfLayers != 1) {
--      llr_ptr = &rdata->llr[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers];
--      for (int i = 0; i < (nb_re_pusch); i++)
--        for (int l = 0; l < rel15_ul->nrOfLayers; l++)
--          for (int m = 0; m < rel15_ul->qam_mod_order; m++)
--            llr_ptr[i * rel15_ul->nrOfLayers * rel15_ul->qam_mod_order + l * rel15_ul->qam_mod_order + m] =
--                llrss[l][i * rel15_ul->qam_mod_order + m];
-+    int16_t *llr_ptr = &rdata->llr[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers];
-+    if (!decoding_handled) {
++    if (plugin_ret != 1 || debug_rx)
 +      inner_rx(gNB,
-+               ulsch_id,
 +               slot,
 +               frame_parms,
 +               pusch_vars,
 +               rel15_ul,
-+               gNB->common_vars.rxdataF[rdata->beam_nb],
-+               (c16_t **)gNB->pusch_vars[ulsch_id].ul_ch_estimates,
-+               llrss,
++               gNB->common_vars.rxdataF + rdata->ant_port_start,
++               plugin_ret == 1 ? NULL : llrss,
 +               soffset,
-+               gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot[symbol],
 +               symbol,
-+               gNB->pusch_vars[ulsch_id].log2_maxh,
++               pusch_vars->log2_maxh + rdata->layers_attenuation,
 +               rdata->nvar,
++               rdata->ptrs_symb_pos,
++               rdata->ptrs_cpe[symbol],
 +               rdata->rxFext_slot_mem,
 +               rdata->pusch_ch_est_dmrs_interpl_slot_mem);
-+
-+      // layer de-mapping
-+      llr_ptr = llrs[0];
-+      if (rel15_ul->nrOfLayers != 1) {
-+        llr_ptr = &rdata->llr[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers];
-+        for (int i = 0; i < (nb_re_pusch); i++)
-+          for (int l = 0; l < rel15_ul->nrOfLayers; l++)
-+            for (int m = 0; m < rel15_ul->qam_mod_order; m++)
-+              llr_ptr[i * rel15_ul->nrOfLayers * rel15_ul->qam_mod_order + l * rel15_ul->qam_mod_order + m] =
-+                  llrss[l][i * rel15_ul->qam_mod_order + m];
++    if (plugin_ret == 1) {
++      symbol_unscrambling_demux(rdata, 0, symbol, plugin_llrs_symbol_len, plugin_llrs_symbol);
++      continue;
++    }
+ 
+     int nb_re_pusch = pusch_vars->ul_valid_re_per_slot[symbol];
+     for (int u = 0; u < rdata->group_size; u++) {
+@@ -672,8 +748,14 @@ static void nr_pusch_symbol_processing(void *arg)
+         nr_layer_demapping(ue_layers, qam, nb_re_pusch, &llrss[layer_off], llr_ptr);
+       }
+       symbol_unscrambling_demux(rdata, u, symbol, size, llr_ptr);
++      if (plugin_ret == -1) {
++        int16_t *s_seq = rdata->scrambling_sequences[0] + pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers;
++        unscramble_helper(llr_ptr, s_seq, plugin_llrs_symbol, plugin_llrs_symbol_len);
 +      }
      }
-     // unscrambling
--    int16_t *llr16 = (int16_t*)&rdata->llr[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers];
-+    int16_t *llr16 = &rdata->llr[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers];
-     int16_t *s = rdata->scramblingSequence + pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers;
-     const int end = nb_re_pusch * rel15_ul->qam_mod_order * rel15_ul->nrOfLayers;
-     for (int i = 0; i < end; i++)
-       llr16[i] = llr_ptr[i] * s[i];
    }
- 
-+  if (rx_plugin_enabled && output_capture_requested) {
-+    int soffset = (slot % RU_RX_SLOT_DEPTH) * frame_parms->symbols_per_slot * frame_parms->ofdm_symbol_size;
-+    receiver_interface.compute_llr(gNB,
-+                                   ulsch_id,
-+                                   slot,
-+                                   frame,
-+                                   frame_parms,
-+                                   pusch_vars,
-+                                   rel15_ul,
-+                                   NULL,
-+                                   NULL,
-+                                   rdata->llr, // symbol indexing: &llrs[pusch_vars->llr_offset[symbol] * rel15_ul->nrOfLayers],
-+                                   soffset,
-+                                   gNB->pusch_vars[ulsch_id].ul_valid_re_per_slot,
-+                                   rdata->startSymbol,
-+                                   rdata->numSymbols,
-+                                   gNB->pusch_vars[ulsch_id].log2_maxh,
-+                                   rdata->nvar);
-+  }
-+
++  if (plugin_ret == -1)
++    receiver_plugin_compute_llr(rdata, soffset, NULL, NULL, plugin_llrs);
    // Task running in // completed
    completed_task_ans(rdata->ans);
  }
-@@ -1204,7 +1259,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-   for(uint8_t symbol = rel15_ul->start_symbol_index; symbol < end_symbol; symbol++) {
-     uint8_t dmrs_symbol_flag = (rel15_ul->ul_dmrs_symb_pos >> symbol) & 0x01;
-     LOG_D(PHY, "symbol %d, dmrs_symbol_flag :%d\n", symbol, dmrs_symbol_flag);
--    
-+
-     if (dmrs_symbol_flag == 1) {
- 
-       for (int nl = 0; nl < rel15_ul->nrOfLayers; nl++) {
-@@ -1225,7 +1280,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-         nvar += nvar_tmp;
-       }
-       // measure the SNR from the channel estimation
--      nr_gnb_measurements(gNB, 
-+      nr_gnb_measurements(gNB,
-                           &gNB->ulsch[ulsch_id],
-                           pusch_vars,
-                           symbol,
-@@ -1333,7 +1388,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-   // first the computation of channel levels
- 
-   int nb_re_pusch = 0, meas_symbol = -1;
--  for(meas_symbol = rel15_ul->start_symbol_index; meas_symbol < end_symbol; meas_symbol++) 
-+  for(meas_symbol = rel15_ul->start_symbol_index; meas_symbol < end_symbol; meas_symbol++)
-     if ((nb_re_pusch = get_nb_re_pusch(frame_parms, rel15_ul, meas_symbol)) > 0)
-       break;
- 
-@@ -1357,7 +1412,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-   memset(ul_ch_estimates_ext, 0, sizeof(ul_ch_estimates_ext));
-   int buffer_length = rel15_ul->rb_size * NR_NB_SC_PER_RB;
-   c16_t temp_rxFext[frame_parms->nb_antennas_rx][buffer_length] __attribute__((aligned(32)));
--  for (int aarx = 0; aarx < frame_parms->nb_antennas_rx; aarx++) 
-+  for (int aarx = 0; aarx < frame_parms->nb_antennas_rx; aarx++)
-     for (int nl = 0; nl < rel15_ul->nrOfLayers; nl++)
-       nr_ulsch_extract_rbs(gNB->common_vars.rxdataF[beam_nb][aarx],
-                            (c16_t *)pusch_vars->ul_ch_estimates[nl * frame_parms->nb_antennas_rx + aarx],
-@@ -1366,7 +1421,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-                            soffset + meas_symbol * frame_parms->ofdm_symbol_size,
-                            dmrs_symbol * frame_parms->ofdm_symbol_size,
-                            aarx,
--                           (rel15_ul->ul_dmrs_symb_pos >> meas_symbol) & 0x01, 
-+                           (rel15_ul->ul_dmrs_symb_pos >> meas_symbol) & 0x01,
-                            rel15_ul,
-                            frame_parms);
- 
-@@ -1403,7 +1458,7 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-     pusch_vars->log2_maxh = (log2_approx(avgs) >> 1) - 3; // for MMSE
-   else if (rel15_ul->nrOfLayers == 2)
-     pusch_vars->log2_maxh = (log2_approx(avgs) >> 1) - 2 + log2_approx(frame_parms->nb_antennas_rx >> 1);
--  else 
-+  else
-     pusch_vars->log2_maxh = (log2_approx(avgs) >> 1) + 1 + log2_approx(frame_parms->nb_antennas_rx >> 1);
- 
-   if (pusch_vars->log2_maxh < 0)
-@@ -1413,6 +1468,13 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
+@@ -1130,6 +1212,20 @@ int nr_rx_pusch_group_tp(PHY_VARS_gNB *gNB,
  
    start_meas(&gNB->rx_pusch_symbol_processing_stats);
    int numSymbols = gNB->num_pusch_symbols_per_thread;
-+  if (receiver_interface.symbols_requested) {
-+    int numRequestedSymbols = receiver_interface.symbols_requested(frame_parms);
++  // A receiver plugin handles single-UE PUSCH without PTRS and without single-layer transform precoding. It sets the number
++  // of symbols per task: -1 is the whole slot, 0 uses the default receiver. It is queried once per slot because it can be
++  // changed at runtime.
++  bool use_receiver_plugin = false;
++  bool tp_single_layer = rel15_ul_ref->nrOfLayers == 1 && rel15_ul_ref->transform_precoding == transformPrecoder_enabled
++                         && rel15_ul_ref->qam_mod_order <= 6;
++  if (receiver_interface.compute_llr && group_size == 1 && !is_ptrs && !tp_single_layer) {
++    int numRequestedSymbols = receiver_interface.symbols_requested ? receiver_interface.symbols_requested(frame_parms) : -1;
++    use_receiver_plugin = numRequestedSymbols != 0;
 +    if (numRequestedSymbols < 0)
 +      numSymbols = frame_parms->symbols_per_slot;
-+    else if (numRequestedSymbols)
++    else if (numRequestedSymbols > 0)
 +      numSymbols = numRequestedSymbols;
 +  }
    int total_res = 0;
-   int const loop_iter = CEILIDIV(rel15_ul->nr_of_symbols, numSymbols);
+   int const loop_iter = CEILIDIV(rel15_ul_ref->nr_of_symbols, numSymbols);
    puschSymbolProc_t arr[loop_iter];
-@@ -1425,8 +1487,8 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-     int res_per_task = 0;
-     for (int s = 0; s < numSymbols && s + symbol < end_symbol; s++) {
-       pusch_vars->ul_valid_re_per_slot[symbol+s] = get_nb_re_pusch(frame_parms,rel15_ul,symbol+s);
--      pusch_vars->llr_offset[symbol+s] = ((symbol+s) == rel15_ul->start_symbol_index) ? 
--                                         0 : 
-+      pusch_vars->llr_offset[symbol+s] = ((symbol+s) == rel15_ul->start_symbol_index) ?
-+                                         0 :
-                                          pusch_vars->llr_offset[symbol+s-1] + pusch_vars->ul_valid_re_per_slot[symbol+s-1] * rel15_ul->qam_mod_order;
-       res_per_task += pusch_vars->ul_valid_re_per_slot[symbol + s];
-     }
-@@ -1450,6 +1512,8 @@ int nr_rx_pusch_tp(PHY_VARS_gNB *gNB,
-       rdata->beam_nb = beam_nb;
-       rdata->rxFext_slot_mem = rxFext_slot_mem;
-       rdata->pusch_ch_est_dmrs_interpl_slot_mem = pusch_ch_est_dmrs_interpl_slot_mem;
-+      // added for custom decoding
+@@ -1162,7 +1258,10 @@ int nr_rx_pusch_group_tp(PHY_VARS_gNB *gNB,
+       rdata->gNB = gNB;
+       rdata->frame_parms = frame_parms;
+       rdata->rel15_ul = &joint_pdu;
++      rdata->ulsch_id = pusch_vars_group[0] - gNB->pusch_vars;
 +      rdata->frame = frame;
- 
-       if (rel15_ul->pdu_bit_map & PUSCH_PDU_BITMAP_PUSCH_PTRS) {
-         nr_pusch_symbol_processing(rdata);
-diff --git a/openair1/PHY/NR_TRANSPORT/nr_ulsch_llr_computation.c b/openair1/PHY/NR_TRANSPORT/nr_ulsch_llr_computation.c
-index 3f4660744d..bd4f56baf6 100644
---- a/openair1/PHY/NR_TRANSPORT/nr_ulsch_llr_computation.c
-+++ b/openair1/PHY/NR_TRANSPORT/nr_ulsch_llr_computation.c
-@@ -33,12 +33,13 @@
- #include "PHY/defs_gNB.h"
- #include "PHY/sse_intrin.h"
- #include "nr_phy_common.h"
-+#include "plugins/neural_demapper/src/nr_demapper_extern.h"
- 
- #ifdef __aarch64__
- #define USE_128BIT
- #endif
- 
--void nr_ulsch_compute_llr(int32_t *rxdataF_comp,
-+void nr_ulsch_compute_llr_default(int32_t *rxdataF_comp,
-                           c16_t *ul_ch_mag,
-                           c16_t *ul_ch_magb,
-                           c16_t *ul_ch_magc,
-@@ -66,6 +67,38 @@ void nr_ulsch_compute_llr(int32_t *rxdataF_comp,
-   }
- }
- 
-+// START marker-compute-llr-start
-+void nr_ulsch_compute_llr(int32_t *rxdataF_comp,
-+                          c16_t *ul_ch_mag,
-+                          c16_t *ul_ch_magb,
-+                          c16_t *ul_ch_magc,
-+                          int16_t *ulsch_llr,
-+                          uint32_t nb_re,
-+                          uint8_t symbol,
-+                          uint8_t mod_order)
-+{
-+    int handled = 0;
-+    if (demapper_interface.compute_llr)
-+        handled = demapper_interface.compute_llr(rxdataF_comp,
-+                                                 ul_ch_mag,
-+                                                 ul_ch_magb,
-+                                                 ul_ch_magc,
-+                                                 ulsch_llr,
-+                                                 nb_re,
-+                                                 symbol,
-+                                                 mod_order);
-+    if (!handled)
-+      nr_ulsch_compute_llr_default(rxdataF_comp,
-+                                   ul_ch_mag,
-+                                   ul_ch_magb,
-+                                   ul_ch_magc,
-+                                   ulsch_llr,
-+                                   nb_re,
-+                                   symbol,
-+                                   mod_order);
-+}
-+// END marker-compute-llr-end
-+
- /*
-  * This function computes the LLRs of stream 0 (s_0) in presence of the interfering stream 1 (s_1) assuming that both symbols are
-  * QPSK. It can be used for both MU-MIMO interference-aware receiver or for SU-MIMO receivers.
-@@ -394,14 +427,14 @@ void nr_ulsch_qpsk_qpsk(c16_t *stream0_in, c16_t *stream1_in, int16_t *stream0_o
- // calculate interference magnitude
- // tmp_result = ones in shorts corr. to interval 2<=x<=4, tmp_result2 interval < 2, tmp_result3 interval 4<x<6 and tmp_result4
- // interval x>6
--static inline simde__m128i interference_abs_64qam_epi16(simde__m128i psi, 
--                                                        simde__m128i int_ch_mag, 
--                                                        simde__m128i int_two_ch_mag, 
--                                                        simde__m128i int_three_ch_mag, 
--                                                        simde__m128i c1, 
--                                                        simde__m128i c3, 
--                                                        simde__m128i c5, 
--                                                        simde__m128i c7) 
-+static inline simde__m128i interference_abs_64qam_epi16(simde__m128i psi,
-+                                                        simde__m128i int_ch_mag,
-+                                                        simde__m128i int_two_ch_mag,
-+                                                        simde__m128i int_three_ch_mag,
-+                                                        simde__m128i c1,
-+                                                        simde__m128i c3,
-+                                                        simde__m128i c5,
-+                                                        simde__m128i c7)
- {
-   simde__m128i tmp_result  = simde_mm_cmpgt_epi16(int_two_ch_mag, psi);
-   simde__m128i tmp_result3 = simde_mm_xor_si128(tmp_result, allones128());
-@@ -490,13 +523,13 @@ static inline simde__m128i max_epi16(simde__m128i m0, simde__m128i m1, simde__m1
- // calculate interference magnitude
- // tmp_result = ones in shorts corr. to interval 2<=x<=4, tmp_result2 interval < 2, tmp_result3 interval 4<x<6 and tmp_result4
- // interval x>6
--static inline simde__m256i interference_abs_64qam_epi16_256(simde__m256i psi, 
--                                                            simde__m256i int_ch_mag, 
--                                                            simde__m256i int_two_ch_mag, 
--                                                            simde__m256i int_three_ch_mag, 
--                                                            simde__m256i c1, 
--                                                            simde__m256i c3, 
--                                                            simde__m256i c5, 
-+static inline simde__m256i interference_abs_64qam_epi16_256(simde__m256i psi,
-+                                                            simde__m256i int_ch_mag,
-+                                                            simde__m256i int_two_ch_mag,
-+                                                            simde__m256i int_three_ch_mag,
-+                                                            simde__m256i c1,
-+                                                            simde__m256i c3,
-+                                                            simde__m256i c5,
-                                                             simde__m256i c7)
- {
-   simde__m256i tmp_result = simde_mm256_cmpgt_epi16(int_two_ch_mag, psi);
-@@ -1259,7 +1292,7 @@ void nr_ulsch_qam64_qam64(c16_t *stream0_in,
-       // Detection of interference term
-       a_r_s[j] = interference_abs_64qam_epi16(psi_r_s[j], ch_mag_int_with_sigma2, two_ch_mag_int_with_sigma2, three_ch_mag_int_with_sigma2, ONE_OVER_SQRT_2_42, THREE_OVER_SQRT_2_42, FIVE_OVER_SQRT_2_42, SEVEN_OVER_SQRT_2_42);
-       a_i_s[j] = interference_abs_64qam_epi16(psi_i_s[j], ch_mag_int_with_sigma2, two_ch_mag_int_with_sigma2, three_ch_mag_int_with_sigma2, ONE_OVER_SQRT_2_42, THREE_OVER_SQRT_2_42, FIVE_OVER_SQRT_2_42, SEVEN_OVER_SQRT_2_42);
--      
-+
-       // Calculation of a group of two terms in the bit metric involving product of psi and interference
-       psi_a_s[j] = prodsum_psi_a_epi16(psi_r_s[j], a_r_s[j], psi_i_s[j], a_i_s[j]);
- 
-@@ -1605,7 +1638,7 @@ void nr_ulsch_qam64_qam64(c16_t *stream0_in,
-       // Detection of interference term
-       a_r_s[j] = interference_abs_64qam_epi16_256(psi_r_s[j], ch_mag_int_with_sigma2, two_ch_mag_int_with_sigma2, three_ch_mag_int_with_sigma2, ONE_OVER_SQRT_2_42, THREE_OVER_SQRT_2_42, FIVE_OVER_SQRT_2_42, SEVEN_OVER_SQRT_2_42);
-       a_i_s[j] = interference_abs_64qam_epi16_256(psi_i_s[j], ch_mag_int_with_sigma2, two_ch_mag_int_with_sigma2, three_ch_mag_int_with_sigma2, ONE_OVER_SQRT_2_42, THREE_OVER_SQRT_2_42, FIVE_OVER_SQRT_2_42, SEVEN_OVER_SQRT_2_42);
--      
-+
-       // Calculation of a group of two terms in the bit metric involving product of psi and interference
-       psi_a_s[j] = prodsum_psi_a_epi16_256(psi_r_s[j], a_r_s[j], psi_i_s[j], a_i_s[j]);
- 
-diff --git a/openair1/PHY/defs_RU.h b/openair1/PHY/defs_RU.h
-index e72465c4a9..0601d728d0 100644
---- a/openair1/PHY/defs_RU.h
-+++ b/openair1/PHY/defs_RU.h
-@@ -272,6 +272,8 @@ typedef struct RU_proc_t_s {
-   pthread_t pthread_feptx;
-   /// pthread structure for asychronous RX/TX processing thread
-   pthread_t pthread_asynch_rxtx;
-+  /// pthread structure for RU CIR ZMQ receiver thread
-+  pthread_t pthread_cir_zmq;
-   /// flag to indicate first RX acquisition
-   int first_rx;
-   /// flag to indicate first TX transmission
-diff --git a/openair1/PHY/defs_nr_UE.h b/openair1/PHY/defs_nr_UE.h
-index 9d8683481d..33909c0550 100644
---- a/openair1/PHY/defs_nr_UE.h
-+++ b/openair1/PHY/defs_nr_UE.h
-@@ -52,8 +52,8 @@
- #include "common_lib.h"
- #include "fapi_nr_ue_interface.h"
- #include "assertions.h"
--#include "barrier.h"
--#include "actor.h"
-+#include "barrier/barrier.h"
-+#include "actor/actor.h"
- //#include "openair1/SCHED_NR_UE/defs.h"
- 
- #if ENABLE_RAL
+       rdata->slot = slot;
++      rdata->use_receiver_plugin = use_receiver_plugin;
+       rdata->startSymbol = symbol;
+       // Last task processes remainder symbols
+       rdata->numSymbols = task_index == loop_iter - 1 ? rel15_ul_ref->nr_of_symbols - (loop_iter - 1) * numSymbols : numSymbols;
 diff --git a/openair1/SIMULATION/NR_PHY/BLER_SIMULATIONS/AWGN/AWGN_results/bler_sigma_fit.csv b/openair1/SIMULATION/NR_PHY/BLER_SIMULATIONS/AWGN/AWGN_results/bler_sigma_fit.csv
 new file mode 100644
 index 0000000000..e69de29bb2
 diff --git a/openair2/E2AP/RAN_FUNCTION/CUSTOMIZED/ran_func_mac.c b/openair2/E2AP/RAN_FUNCTION/CUSTOMIZED/ran_func_mac.c
-index 13b6306a1c..880bf5f86c 100644
+index 5057f7ee50..b4efe2fc75 100644
 --- a/openair2/E2AP/RAN_FUNCTION/CUSTOMIZED/ran_func_mac.c
 +++ b/openair2/E2AP/RAN_FUNCTION/CUSTOMIZED/ran_func_mac.c
-@@ -60,14 +60,12 @@ bool read_mac_sm(void* data)
+@@ -42,14 +42,12 @@ bool read_mac_sm(void* data)
      rd->dl_aggr_tbs = UE->mac_stats.dl.total_bytes;
      rd->ul_aggr_tbs = UE->mac_stats.ul.total_bytes;
  
--    if (is_dl_slot(rd->slot, &RC.nrmac[mod_id]->frame_structure)) {
+-    if (is_dl_slot(rd->slot, &UE->pcell->frame_structure)) {
 -      rd->dl_curr_tbs = UE->mac_stats.dl.current_bytes;
 -      rd->dl_sched_rb = UE->mac_stats.dl.current_rbs;
 -    }
--    if (is_ul_slot(rd->slot, &RC.nrmac[mod_id]->frame_structure)) {
+-    if (is_ul_slot(rd->slot, &UE->pcell->frame_structure)) {
 -      rd->ul_curr_tbs = UE->mac_stats.ul.current_bytes;
 -      rd->ul_sched_rb = UE->mac_stats.ul.current_rbs;
 -    }
-+    // Remove slot checks - slot is hardcoded to 0 anyway, and current_rbs
-+    // already contains the accumulated stats across parallel slot processing
++    // The report isn't tied to a slot (rd->slot is always 0, a DL slot in TDD), so report
++    // the latest DL and UL allocations unconditionally.
 +    rd->dl_curr_tbs = UE->mac_stats.dl.current_bytes;
 +    rd->dl_sched_rb = UE->mac_stats.dl.current_rbs;
 +    rd->ul_curr_tbs = UE->mac_stats.ul.current_bytes;
@@ -2140,60 +1685,51 @@ index 13b6306a1c..880bf5f86c 100644
  
      rd->rnti = UE->rnti;
      rd->dl_aggr_prb = UE->mac_stats.dl.total_rbs;
-diff --git a/openair2/E2AP/flexric b/openair2/E2AP/flexric
-index df754a8553..1f571c18b8 160000
---- a/openair2/E2AP/flexric
-+++ b/openair2/E2AP/flexric
-@@ -1 +1 @@
--Subproject commit df754a85537f6db255b5330b8d83eda6a2742f25
-+Subproject commit 1f571c18b81deeb627ffce1102fea3f9da3f62a7
-diff --git a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_primitives.c b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_primitives.c
-index 264150f314..0a24828170 100644
---- a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_primitives.c
-+++ b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_primitives.c
-@@ -765,6 +765,8 @@ NR_pusch_dmrs_t get_ul_dmrs_params(const NR_ServingCellConfigCommon_t *scc,
-   return dmrs;
- }
- 
+diff --git a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_dlsch.c b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_dlsch.c
+index 1d90835103..9db81fa67a 100644
+--- a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_dlsch.c
++++ b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_dlsch.c
+@@ -19,6 +19,7 @@
+ /*Softmodem params*/
+ #include "executables/softmodem-common.h"
+ #include "../../../nfapi/oai_integration/vendor_ext.h"
 +#include "plugins/common/src/mac_plugins.h"
-+
- #define BLER_UPDATE_FRAME 10
- #define BLER_FILTER 0.9f
- int get_mcs_from_bler(const NR_bler_options_t *bler_options,
-@@ -773,6 +775,28 @@ int get_mcs_from_bler(const NR_bler_options_t *bler_options,
-                       int max_mcs,
-                       frame_t frame)
- {
-+  // Dispatch to the LA plugin for DL calls only.
-+  //
-+  // Both the DL and UL paths call this function, with:
-+  //   DL: bler_stats == &sched_ctrl->dl_bler_stats, stats == &UE->mac_stats.dl
-+  //   UL: bler_stats == &sched_ctrl->ul_bler_stats, stats == &UE->mac_stats.ul
-+  //
-+  // dl_bler_stats and ul_bler_stats sit at different offsets in
-+  // NR_UE_sched_ctrl_t, and mac_stats.dl / mac_stats.ul sit at different
-+  // offsets in NR_mac_stats_t. We can therefore recover two candidate UE
-+  // pointers (one assuming DL, one assuming UL) from stats and bler_stats,
-+  // and the pair that is mutually consistent tells us which path we are on.
-+  if (link_adaptation_interface.get_mcs_from_bler) {
-+    const char *ue_dl_from_stats = (const char *)stats
-+        - offsetof(NR_mac_stats_t, dl)
-+        - offsetof(NR_UE_info_t, mac_stats);
-+    const char *ue_dl_from_bler = (const char *)bler_stats
-+        - offsetof(NR_UE_sched_ctrl_t, dl_bler_stats)
-+        - offsetof(NR_UE_info_t, UE_sched_ctrl);
-+    if (ue_dl_from_stats == ue_dl_from_bler)
-+      return link_adaptation_interface.get_mcs_from_bler(bler_options, stats, bler_stats, max_mcs, frame);
-+  }
-+
-   int diff = frame - bler_stats->last_frame;
-   if (diff < 0) // wrap around
-     diff += 1024;
+ 
+ ////////////////////////////////////////////////////////
+ /////* DLSCH MAC PDU generation (6.1.2 TS 38.321) */////
+@@ -534,8 +535,16 @@ static int collect_dl_candidates(nr_cell_sched_t *cell,
+       if (!dlsch_to_schedule(sched_ctrl))
+         continue;
+ 
+-      /* Update BLER stats; MCS adaptation is done by dl_mcs_select for all candidates. */
+-      bool bler_updated = update_bler_stats(bo, stats, &sched_ctrl->dl_bler_stats, frame);
++      /* Update BLER stats; MCS adaptation is done by dl_mcs_select for all candidates,
++       * unless a link adaptation plugin selects the MCS: bler_updated = false keeps it. */
++      bool bler_updated = false;
++      int current_mcs;
++      if (link_adaptation_interface.get_mcs_from_bler && bo->harq_round_max != 1) {
++        current_mcs = link_adaptation_interface.get_mcs_from_bler(bo, stats, &sched_ctrl->dl_bler_stats, max_mcs, frame);
++      } else {
++        bler_updated = update_bler_stats(bo, stats, &sched_ctrl->dl_bler_stats, frame);
++        current_mcs = sched_ctrl->dl_bler_stats.mcs;
++      }
+ 
+       candidates[n++] = (nr_dl_candidate_t){
+           /* identity / scheduling state */
+@@ -546,7 +555,7 @@ static int collect_dl_candidates(nr_cell_sched_t *cell,
+           .pending_bytes = sched_ctrl->num_total_bytes,
+           .avg_throughput = UE->dl_thr_ue,
+           .bler = sched_ctrl->dl_bler_stats.bler,
+-          .current_mcs = min(sched_ctrl->dl_bler_stats.mcs, max_mcs),
++          .current_mcs = min(current_mcs, max_mcs),
+           .max_mcs = max_mcs,
+           .last_num_sched = sched_ctrl->dl_bler_stats.last_num_sched,
+           .bler_updated = bler_updated,
 diff --git a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_uci.c b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_uci.c
-index 00201cdd8d..c356c087dd 100644
+index 3eddef767b..efd2b0cbea 100644
 --- a/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_uci.c
 +++ b/openair2/LAYER2/NR_MAC_gNB/gNB_scheduler_uci.c
-@@ -400,6 +400,32 @@ static void handle_dl_harq(NR_UE_info_t * UE,
+@@ -370,6 +370,32 @@ static void handle_dl_harq(nr_cell_sched_t *cell, NR_UE_info_t * UE, int8_t harq
  {
    NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
    NR_UE_harq_t *harq = &sched_ctrl->harq_processes[harq_pid];
@@ -2227,11 +1763,11 @@ index 00201cdd8d..c356c087dd 100644
    harq->is_waiting = false;
    if (success) {
 diff --git a/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h b/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h
-index 2627c9162b..9da6c4fe7e 100644
+index ccc417d4a0..e7bde07c78 100644
 --- a/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h
 +++ b/openair2/LAYER2/NR_MAC_gNB/nr_mac_gNB.h
-@@ -493,6 +493,23 @@ typedef struct NR_bler_stats {
-   uint64_t rounds[8];
+@@ -592,6 +592,23 @@ typedef struct NR_bler_stats {
+   int last_num_sched; // scheduling count at last BLER update (for activity guard)
  } NR_bler_stats_t;
  
 +#define MAX_MCS_HISTORY 64
@@ -2254,13 +1790,90 @@ index 2627c9162b..9da6c4fe7e 100644
  //
  /*! As per spec 38.214 section 5.2.1.4.2
   * - if the UE is configured with the higher layer parameter groupBasedBeamReporting set to 'disabled', the UE shall report in
-@@ -671,6 +688,9 @@ typedef struct {
-   // pdcch closed loop adjust for PDCCH aggregation level, range <0, 1>
-   // 0 - good channel, 1 - bad channel
-   float pdcch_cl_adjust;
+@@ -796,6 +813,9 @@ typedef struct {
+ 
+   nr_power_control_t pusch_pc;
+   nr_power_control_t pucch_pc;
 +
 +  /// MCS transmission history for link adaptation plugins (HARQ feedback)
 +  NR_mcs_history_t mcs_history;
  } NR_UE_sched_ctrl_t;
  
- typedef struct NR_mac_dir_stats {
+ typedef struct NR_mac_stats {
+diff --git a/radio/USRP/usrp_lib.cpp b/radio/USRP/usrp_lib.cpp
+index 6d9b4f8a72..492969ee24 100644
+--- a/radio/USRP/usrp_lib.cpp
++++ b/radio/USRP/usrp_lib.cpp
+@@ -22,6 +22,7 @@
+ #include <boost/thread.hpp>
+ #include <boost/format.hpp>
+ #include <iostream>
++#include <memory>
+ #include <complex>
+ #include <fstream>
+ #include <cmath>
+@@ -1004,6 +1005,37 @@ static void usrp_sync_pps(usrp_state_t *s)
+   LOG_I(HW, "USRP clock set to %f sec\n", tai_sec);
+ }
+ 
++/*! \brief Run the calling thread on one core while UHD opens the device.
++ * UHD's USB event handler, which carries all B2xx samples, has no affinity
++ * setting of its own: like any new thread, it inherits the affinity of the
++ * thread that creates it. The caller's affinity is restored afterwards.
++ */
++class usb_thread_core_t
++{
++ public:
++  explicit usb_thread_core_t(int core)
++  {
++    cpu_set_t usb_cpu;
++    CPU_ZERO(&usb_cpu);
++    CPU_SET(core, &usb_cpu);
++    pinned = pthread_getaffinity_np(pthread_self(), sizeof(caller_cpus), &caller_cpus) == 0
++             && pthread_setaffinity_np(pthread_self(), sizeof(usb_cpu), &usb_cpu) == 0;
++    if (pinned)
++      LOG_I(HW, "USRP USB threads use core %d\n", core);
++    else
++      LOG_W(HW, "Cannot use core %d for the USRP USB threads\n", core);
++  }
++  ~usb_thread_core_t()
++  {
++    if (pinned)
++      pthread_setaffinity_np(pthread_self(), sizeof(caller_cpus), &caller_cpus);
++  }
++
++ private:
++  cpu_set_t caller_cpus;
++  bool pinned = false;
++};
++
+ extern "C" {
+   int device_init(openair0_device_t *device, openair0_config_t *openair0_cfg)
+   {
+@@ -1056,6 +1088,18 @@ extern "C" {
+       LOG_I(HW,"Checking for USRP with args %s\n",openair0_cfg[0].sdr_addrs);
+     }
+ 
++    // "usb_thread_core=<core>" in sdr_addrs is an OAI option, not a UHD device argument.
++    std::unique_ptr<usb_thread_core_t> usb_thread_core;
++    uhd::device_addr_t device_args(args);
++    if (device_args.has_key("usb_thread_core")) {
++      const std::string core = device_args.pop("usb_thread_core");
++      args = device_args.to_string();
++      char *end;
++      const long core_id = strtol(core.c_str(), &end, 10);
++      AssertFatal(!core.empty() && *end == 0 && core_id >= 0 && core_id < CPU_SETSIZE, "Invalid usb_thread_core '%s'\n", core.c_str());
++      usb_thread_core = std::make_unique<usb_thread_core_t>(core_id);
++    }
++
+     uhd::device_addrs_t device_adds = uhd::device::find(args);
+ 
+     if (device_adds.size() == 0) {
+@@ -1125,6 +1169,7 @@ extern "C" {
+     }
+ 
+     s->usrp = uhd::usrp::multi_usrp::make(args);
++    usb_thread_core.reset();
+ 
+   if (device->type==USRP_X300_DEV) {
+     openair0_cfg[0].rx_gain_calib_table = calib_table_x310;

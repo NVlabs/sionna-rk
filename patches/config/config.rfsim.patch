@@ -1,19 +1,16 @@
 diff --git .env .env
 new file mode 100644
-index 0000000..229917d
+index 0000000..bda4c02
 --- /dev/null
 +++ .env
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,79 @@
 +# =============================================================================
 +# Config Files
 +# =============================================================================
 +
 +SYSTEM_CONFIG="../common/sys_config.yaml"
-+# Changing the number of PRBs requires to also update accordingly the UE_EXTRA_OPTIONS parameter below
-+GNB_CONFIG="../common/gnb.sa.band78.106prbs.conf"
-+
-+CUDA_MPS_PIPE_DIRECTORY=/tmp/nvidia-mps
-+CUDA_MPS_LOG_DIRECTORY=/tmp/nvidia-log
++# Per-platform PRB and CPU pool defaults live in config/common/platforms/.
++GNB_CONFIG="../common/gnb.sa.band78.${SRK_PRBS:-106}prbs.conf"
 +
 +# =============================================================================
 +# Image Tags
@@ -24,24 +21,24 @@ index 0000000..229917d
 +
 +GNB_TAG=latest
 +UE_TAG=latest
-+AMF_TAG=v2.1.10
-+SMF_TAG=v2.1.10
-+UPF_TAG=v2.1.10
-+TRFGEN_TAG=latest
++AMF_TAG=v2.2.2
++SMF_TAG=v2.2.2
++UPF_TAG=v2.2.2
++TRFGEN_TAG=noble
 +FLEXRIC_TAG=latest
 +
 +# =============================================================================
 +# gNB Extra Options
 +# =============================================================================
 +
-+# note that this is platform specific
++# Fallback for unknown platforms; see config/common/platforms/.
 +GNB_THREAD_POOL="--thread-pool ${SRK_THREAD_POOL:-6,7,8,9,10,11}"
 +
-+#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _cuda"
++#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _srk_cuda"
 +
 +# --- Tutorials (activate by loading the library) ---
 +# CUDA LDPC
-+#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _cuda"
++#GNB_EXTRA_OPTIONS="--loader.ldpc.shlibversion _srk_cuda"
 +
 +# Demapper
 +#GNB_EXTRA_OPTIONS="--loader.demapper.shlibversion _orig"
@@ -50,7 +47,7 @@ index 0000000..229917d
 +
 +# Neural Receiver
 +# works best with 24 PRBs
-+#GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _trt --MACRLCs.[0].ul_max_mcs 10"
++#GNB_EXTRA_OPTIONS="--loader.receiver.shlibversion _neural_rx --MACRLCs.[0].ul_max_mcs 10"
 +
 +# Link Adaptation (see plugins/link_adaptation/doc/)
 +#GNB_EXTRA_OPTIONS="--loader.link_adaptation.shlibversion _log"                    # OAI-LA + CSV stats
@@ -64,19 +61,15 @@ index 0000000..229917d
 +# Option 2: ZMQ-based CIR (receives CIR data via ZMQ at runtime, use with SionnaRT GUI)
 +#GNB_EXTRA_OPTIONS="--cir-zmq-num-taps 48"
 +
-+# MPS active thread percentage (only relevant when running the SionnaRT GUI)
-+#MPS_ACTIVE_THREAD_PCT=30.0
++# Agentic RF Lab (hot-swappable channel estimator, evaluated with the file-based channel emulator)
++#GNB_EXTRA_OPTIONS="--loader.chest.shlibversion _hotswap --cir-folder /opt/oai-gnb/plugins/channel_emulation/data/pass_through_cir"
 +
 +# =============================================================================
 +# UE Extra Options (soft-UE only)
 +# =============================================================================
 +
-+UE_EXTRA_OPTIONS="-C 3319680000 -r 106 --numerology 1 --ssb 516 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+
-+# --- PRB configs (uncomment one to replace UE_EXTRA_OPTIONS above) ---
-+#UE_EXTRA_OPTIONS="-C 3604800000 -r 24 --numerology 1 --ssb 24 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+#UE_EXTRA_OPTIONS="-C 3309480000 -r 51 --numerology 1 --ssb 238 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
-+#UE_EXTRA_OPTIONS="-C 3319680000 -r 106 --numerology 1 --ssb 516 --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
++# SRK_UE_SSB is derived from SRK_PRBS by scripts/prb_options.sh (24: 24, 51: 186, 106: 516)
++UE_EXTRA_OPTIONS="-C 3604800000 -r ${SRK_PRBS:-106} --numerology 1 --ssb ${SRK_UE_SSB:-516} --thread-pool ${SRK_UE_THREAD_POOL:-3,4}"
 +
 +# =============================================================================
 +# B200/USRP Hardware Configuration
@@ -88,5 +81,5 @@ index 0000000..229917d
 +# RFSIM Configuration
 +# =============================================================================
 +
-+GNB_RF_OPTIONS="--rfsim"
-+UE_RF_OPTIONS="--rfsim --telnetsrv --rfsimulator.serveraddr 192.168.71.140"
++GNB_RF_OPTIONS="--rfsim ${SRK_RADIO_CORES:-}"
++UE_RF_OPTIONS="--rfsim --telnetsrv --rfsimulator.[0].serveraddr 192.168.71.140"

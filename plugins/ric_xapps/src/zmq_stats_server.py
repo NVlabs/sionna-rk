@@ -19,6 +19,10 @@ from typing import Dict, Any, List
 import xapp_sdk as ric
 
 CHECK_RNTI = False
+# Aggregate 1 ms MAC indications independently of the ZMQ publish interval.
+MAC_REPORT_EVERY = int(os.getenv("SRK_MAC_REPORT_EVERY", "500"))
+if MAC_REPORT_EVERY <= 0:
+    raise ValueError("SRK_MAC_REPORT_EVERY must be a positive integer")
 
 # Configure logging
 logging.basicConfig(
@@ -254,7 +258,7 @@ class FlexRICStatsPublisher:
         if self.ric_initialized:
             for handler in self.mac_handlers:
                 try:
-                    ric.rm_mac_sm(handler)
+                    ric.rm_report_mac_sm(handler)
                     logger.info("✓ Unsubscribed from MAC stats")
                 except Exception as e:
                     logger.warning(f"Error removing MAC handler: {e}")
@@ -304,8 +308,7 @@ class MACStatsCallback(ric.mac_cb):
                     prb_tracking[rnti]['dl_prbs'].append(dl_prbs)
                     prb_tracking[rnti]['ul_prbs'].append(ul_prbs)
 
-        # Only process full report every 500th callback (roughly 0.5s at 1ms interval)
-        if callback_count % 500 != 0:
+        if callback_count % MAC_REPORT_EVERY != 0:
             return
 
         # Build list

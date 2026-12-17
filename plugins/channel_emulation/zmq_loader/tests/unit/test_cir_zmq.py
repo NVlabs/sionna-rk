@@ -12,6 +12,7 @@ exercise every ZMQ message type, error path, and public API function.
 import json
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -185,6 +186,39 @@ def test_double_init_shutdown(compiled_cir_zmq):
     time.sleep(0.1)
 
 
+def test_shutdown_interrupts_blocked_receive(compiled_cir_zmq):
+    """Shutdown must unblock a thread waiting in zmq_recv."""
+    assert compiled_cir_zmq.init(NUM_TAPS, NUM_SYMBOLS, FFT_SIZE,
+                                  SUBCARRIER_SPACING, FREQUENCY) == 0
+
+    recv_thread = threading.Thread(target=compiled_cir_zmq.receive)
+    recv_thread.start()
+    time.sleep(0.05)
+
+    assert compiled_cir_zmq.shutdown() == 0
+    recv_thread.join(timeout=1)
+
+    assert not recv_thread.is_alive()
+
+
+def test_cir_control_port_is_host_local():
+    """The unauthenticated control socket must not be published externally."""
+    repo_root = Path(__file__).resolve().parents[5]
+    compose = (repo_root / "config" / "common" / "docker-compose.yaml").read_text()
+
+    assert "127.0.0.1:5556:5555" in compose
+
+
+def test_shutdown_uses_context_interrupt_instead_of_socket_race():
+    """Shutdown should interrupt recv before closing its socket."""
+    source = (
+        Path(__file__).resolve().parents[2] / "src" / "cir_zmq.c"
+    ).read_text()
+
+    assert "zmq_ctx_shutdown(zmq_context)" in source
+    assert "zmq_thread_idle_in_recv" not in source
+
+
 # ---------------------------------------------------------------------------
 # Config request
 # ---------------------------------------------------------------------------
@@ -266,7 +300,7 @@ def test_cir_read(initialized_server, zmq_client):
 
 def test_default_cir_after_init(initialized_server):
     """After init (no CIR message sent), read() should return meaningful defaults:
-    sigma_scaling=1, sigma_max=1, norms all 1.0,
+    sigma_scaling=0, sigma_max=0, norms all 1.0,
     first tap per symbol I=1.0 rest zero, tap_indices sequential."""
     sigma_scaling, sigma_max, norms, taps, tap_indices = initialized_server.read()
 
@@ -274,8 +308,8 @@ def test_default_cir_after_init(initialized_server):
     T = NUM_TAPS
 
     # Scalar defaults
-    assert abs(sigma_scaling - 1.0) < 1e-6
-    assert abs(sigma_max - 1.0) < 1e-6
+    assert abs(sigma_scaling) < 1e-6
+    assert abs(sigma_max) < 1e-6
 
     # norms: all 1.0
     assert len(norms) == S
@@ -569,13 +603,13 @@ def test_128_taps_supported(compiled_cir_zmq):
 
 
 def test_get_sigma_scaling_default(initialized_server):
-    """get_sigma_scaling should return 1.0 after init (before any CIR message)."""
-    assert abs(initialized_server.get_sigma_scaling() - 1.0) < 1e-6
+    """get_sigma_scaling should return 0.0 before any CIR message."""
+    assert abs(initialized_server.get_sigma_scaling()) < 1e-6
 
 
 def test_get_sigma_max_default(initialized_server):
-    """get_sigma_max should return 1.0 after init (before any CIR message)."""
-    assert abs(initialized_server.get_sigma_max() - 1.0) < 1e-6
+    """get_sigma_max should return 0.0 before any CIR message."""
+    assert abs(initialized_server.get_sigma_max()) < 1e-6
 
 
 def test_get_sigma_after_cir(initialized_server, zmq_client):

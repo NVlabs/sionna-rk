@@ -12,7 +12,7 @@ check-license
 
 # functions
 function usage() {
-    echo "Usage: $0 [-h|--help] [--clean] [--use-existing] [--debug] [--no-build] [--tag <tagname>] [--ci] [--oai-version <oai-version>] --source <kit-rootdir> --dest <openairinterface5g_dir>"
+    echo "Usage: $0 [-h|--help] [--clean] [--use-existing] [--debug] [--no-build] [--skip-flexric-patch] [--tag <tagname>] [--ci] [--oai-version <oai-version>] --source <kit-rootdir> --dest <openairinterface5g_dir>"
     exit 1
 }
 
@@ -31,11 +31,12 @@ source_dir=${source_dir:-"$default_dir"}
 dest_dir=${dest_dir:-$(realpath -sm "./ext/openairinterface5g")}
 
 TAG="latest"
-OAI_VERSION="2025.w34"
+OAI_VERSION="2026.w49"
 
 clean_dest=0
 use_existing=0
 no_build=0
+skip_flexric_patch=0
 no_tutorials=0
 debug=0
 ci=0
@@ -51,6 +52,7 @@ while [[ $# -gt 0 ]]; do
         --clean) clean_dest=1 ;;
         --use-existing) use_existing=1 ;;
         --no-build) no_build=1 ;;
+        --skip-flexric-patch) skip_flexric_patch=1 ;;
         --debug) debug=1 ;;
         --ci) ci=1 ;;
         *) usage; exit 1 ;;
@@ -69,7 +71,6 @@ dest_dir=$(realpath -sm "$dest_dir")
 
 echo "source: $source_dir"
 echo "dest: $dest_dir"
-echo "arch: $arch"
 
 if [ "$clean_dest" = "1" ] && [ "$use_existing" = "1" ]; then
     echo "The --clean and --use-existing options cannot be used together."
@@ -120,7 +121,13 @@ if [ "$use_existing" = "0" ]; then
 
     echo "Applying SRK patches..."
     pushd "$dest_dir"
-    git apply --index < "${source_dir}/patches/openairinterface5g.patch"
+    if ! git apply --index < "${source_dir}/patches/openairinterface5g.patch"; then
+        # Do not leave an unpatched checkout behind for the next run.
+        popd
+        rm -rf "$dest_dir"
+        echo "Could not apply patches/openairinterface5g.patch."
+        exit 1
+    fi
     popd
 else
     echo "Using existing OpenAirInterface checkout at $dest_dir"
@@ -131,6 +138,19 @@ echo "Initializing submodules..."
 pushd "$dest_dir"
 git submodule update --init --recursive
 popd
+
+if [ "$skip_flexric_patch" = "0" ] && [ ! -f "${source_dir}/patches/flexric.patch" ]; then
+    echo "No SRK FlexRIC patch found (${source_dir}/patches/flexric.patch), skipping"
+elif [ "$skip_flexric_patch" = "0" ]; then
+    pushd "$dest_dir/openair2/E2AP/flexric"
+    if git apply --reverse --check < "${source_dir}/patches/flexric.patch" 2> /dev/null; then
+        echo "SRK FlexRIC patch already applied"
+    else
+        echo "Applying SRK FlexRIC patch..."
+        git apply < "${source_dir}/patches/flexric.patch"
+    fi
+    popd
+fi
 
 if [ "$no_build" = "0" ]; then
     echo "Build OAI images..."

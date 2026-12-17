@@ -25,7 +25,7 @@ def compiled_emulator():
         cuda_arch = "-DCMAKE_CUDA_ARCHITECTURES=120"
     elif srk_platform == "AGX Thor":
         cuda_arch = "-DCMAKE_CUDA_ARCHITECTURES=110"
-    elif srk_platform == "AGX Orin" or srk_platform == "Nano Super":
+    elif srk_platform in ("AGX Orin", "Orin Nano Super"):
         cuda_arch = "-DCMAKE_CUDA_ARCHITECTURES=87"
     else:
         cuda_arch = "-DCMAKE_CUDA_ARCHITECTURES=native"

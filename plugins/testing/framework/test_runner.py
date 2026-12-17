@@ -7,6 +7,7 @@
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -70,25 +71,51 @@ class TutorialTestRunner:
             if self.plan_postfix:
                 env['PLAN_POSTFIX'] = self.plan_postfix
             
-            result = subprocess.run(
+            process = subprocess.Popen(
                 command,
                 shell=True,
                 cwd=cwd,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
-                env=env
+                env=env,
+                start_new_session=True,
             )
+
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.communicate()
+
+                duration = time.time() - start_time
+                return TestRunResult(
+                    tutorial_name="",
+                    test_type="",
+                    result=TestResult.TIMEOUT,
+                    duration=duration,
+                    error=f"Test timed out after {timeout}s"
+                )
 
             duration = time.time() - start_time
 
-            if result.returncode == 0:
+            if process.returncode == 0:
                 return TestRunResult(
                     tutorial_name="",
                     test_type="",
                     result=TestResult.PASSED,
                     duration=duration,
-                    output=result.stdout
+                    output=stdout
                 )
             else:
                 return TestRunResult(
@@ -96,19 +123,9 @@ class TutorialTestRunner:
                     test_type="",
                     result=TestResult.FAILED,
                     duration=duration,
-                    output=result.stdout,
-                    error=result.stderr
+                    output=stdout,
+                    error=stderr
                 )
-
-        except subprocess.TimeoutExpired:
-            duration = time.time() - start_time
-            return TestRunResult(
-                tutorial_name="",
-                test_type="",
-                result=TestResult.TIMEOUT,
-                duration=duration,
-                error=f"Test timed out after {timeout}s"
-            )
 
         except Exception as e:
             duration = time.time() - start_time
@@ -189,12 +206,48 @@ class TutorialTestRunner:
 
         return results
 
-    def run_all_tests(self, tutorial_names: Optional[List[str]] = None) -> List[TestRunResult]:
+    def run_all_tests(self, tutorial_names: Optional[List[str]] = None,
+                      test_types: Optional[List[str]] = None) -> List[TestRunResult]:
         """Run tests for all or specified tutorials"""
+        validation_errors = self.registry.validate_all()
+        if validation_errors:
+            details = "; ".join(
+                f"{name}: {', '.join(errors)}"
+                for name, errors in validation_errors.items()
+            )
+            raise ValueError(f"Invalid tutorial manifest(s): {details}")
+
         tutorials = self.registry.get_all_tutorials(enabled_only=True)
 
         if tutorial_names:
+            known_names = {
+                tutorial.name
+                for tutorial in self.registry.get_all_tutorials(enabled_only=False)
+            }
+            unknown_names = [
+                name for name in tutorial_names
+                if name not in known_names
+            ]
+            if unknown_names:
+                raise ValueError(
+                    f"Unknown tutorial(s): {', '.join(unknown_names)}"
+                )
             tutorials = [t for t in tutorials if t.name in tutorial_names]
+
+        if test_types:
+            available_types = {
+                test_type
+                for tutorial in tutorials
+                for test_type in tutorial.tests
+            }
+            unknown_types = [
+                test_type for test_type in test_types
+                if test_type not in available_types
+            ]
+            if unknown_types:
+                raise ValueError(
+                    f"Unknown test type(s): {', '.join(unknown_types)}"
+                )
 
         if not tutorials:
             print("No tutorials to test")
@@ -207,7 +260,7 @@ class TutorialTestRunner:
 
         all_results = []
         for tutorial in tutorials:
-            results = self.run_tutorial_tests(tutorial)
+            results = self.run_tutorial_tests(tutorial, test_types)
             all_results.extend(results)
             self.results.extend(results)
 
@@ -298,7 +351,7 @@ def main():
     runner = TutorialTestRunner(tutorials_dir, verbose=args.verbose, plan_postfix=plan_postfix)
 
     try:
-        runner.run_all_tests(tutorial_names=args.tutorial)
+        runner.run_all_tests(tutorial_names=args.tutorial, test_types=args.type)
         success = runner.print_summary()
         sys.exit(0 if success else 1)
 

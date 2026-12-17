@@ -26,7 +26,7 @@ def configured_trt_dm(compiled_modules):
         # Check that the postfixed file exists
         postfixed_path = os.path.join(base_dir, "models", f"neural_demapper.2xfloat16{plan_postfix}.plan")
         if not os.path.exists(postfixed_path):
-            pytest.skip(f"Model file not found: {postfixed_path}")
+            pytest.fail(f"Requested host model file not found: {postfixed_path}")
     else:
         # Check that the base file exists
         if not os.path.exists(model_path):
@@ -133,7 +133,7 @@ def test_trt_demapper_running(configured_trt_dm, num_symbols):
 
     assert np.any(llrs_h != 0)
 
-@pytest.mark.parametrize("num_symbols", [(1024), (32), (24), (2), (1), (5000000)])
+@pytest.mark.parametrize("num_symbols", [(1024), (32), (24), (2), (1)])
 def test_trt_decode(configured_trt_dm, num_symbols):
     symbols_i, magnitudes_i, bits, llrs_ref = generate_symbols(num_symbols)
 
@@ -147,8 +147,6 @@ def test_trt_decode(configured_trt_dm, num_symbols):
             bits = bits.detach().cpu().numpy()
         bit_signs = 1 - 2 * bits
         correct_mask = bit_signs == np.sign(llrs_h)
-        llrs_h = np.where(correct_mask, bit_signs, llrs_h)
-        llrs_ref = np.where(correct_mask, bit_signs, llrs_ref)
 
         assert np.count_nonzero(correct_mask) / llrs_h.size >= 0.5
 

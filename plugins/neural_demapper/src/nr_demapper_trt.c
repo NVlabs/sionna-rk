@@ -5,6 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 #define _GNU_SOURCE
 #include "openair1/PHY/TOOLS/tools_defs.h"
 #include "PHY/sse_intrin.h"
+#include "nr_demapper_trt.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -90,8 +91,8 @@ int32_t demapper_shutdown( void )
 
 // QAM16
 
-int demapper_qam16( int32_t *rxdataF_comp,
-                    int32_t *ul_ch_mag,
+int demapper_qam16( c16_t *rxdataF_comp,
+                    c16_t *ul_ch_mag,
                     int16_t *ulsch_llr,
                     uint32_t nb_re,
                     uint8_t symbol )
@@ -127,7 +128,7 @@ int demapper_qam16( int32_t *rxdataF_comp,
 
 // demapper handler
 
-int demapper_compute_llr(int32_t *rxdataF_comp,
+int demapper_compute_llr(c16_t *rxdataF_comp,
                          c16_t *ul_ch_mag,
                          c16_t *ul_ch_magb,
                          c16_t *ul_ch_magc,
@@ -139,39 +140,13 @@ int demapper_compute_llr(int32_t *rxdataF_comp,
   clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts );
 
   switch(mod_order){
-    case 2:
-      return 0; // defer to default handling
-      break;
     case 4:
       return demapper_qam16(rxdataF_comp,
-                            (int32_t*) ul_ch_mag,
+                            ul_ch_mag,
                             ulsch_llr,
                             nb_re,
                             symbol);
-      break;
-/*
-    case 6:
-      nr_ulsch_64qam_llr(rxdataF_comp,
-                         ul_ch_mag,
-                         ul_ch_magb,
-                         ulsch_llr,
-                         nb_re,
-                         symbol);
-      break;
-    case 8:
-      nr_ulsch_256qam_llr(rxdataF_comp,
-                          ul_ch_mag,
-                          ul_ch_magb,
-                          ul_ch_magc,
-                          ulsch_llr,
-                          nb_re,
-                          symbol);
-      break;
-*/
     default:
-      printf("Neural demapper not implemented for mod_order > 4\n");
-      fflush(stdout);
-      AssertFatal(1==0,"trt_demapper_compute_llr: invalid/unhandled Qm value, symbol = %d, Qm = %d\n",symbol, mod_order);
+      return 0; // the neural demapper is trained for QAM16 only, the default OAI demapper computes the LLRs
   }
-  return 0;
 }

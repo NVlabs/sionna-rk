@@ -54,6 +54,10 @@ int load_demapper_lib( char *version, demapper_interface_t *interface )
 
 int free_demapper_lib( demapper_interface_t *demapper_interface )
 {
-    return demapper_interface->shutdown();
+    if (!demapper_interface->shutdown)
+        return 0; // no demapper library loaded
+    int ret = demapper_interface->shutdown();
+    memset(demapper_interface, 0, sizeof(*demapper_interface));
+    return ret;
 }
 // END marker-capture-load

@@ -50,22 +50,31 @@ docker compose --env-file "$ENV_FILE" up -d oai-gnb
 sleep 15
 
 docker compose --env-file "$ENV_FILE" up -d monitor_xapp
-sleep 15
+for _ in {1..30}; do
+    docker logs monitor_xapp 2>&1 | grep -q "ZeroMQ Publisher started" && break
+    sleep 2
+done
 # Verify monitor_xapp is running
-if docker ps | grep -q monitor_xapp; then
-    echo "✅ monitor_xapp container is running"
+if docker ps | grep -q monitor_xapp \
+    && docker logs monitor_xapp 2>&1 | grep -q "ZeroMQ Publisher started"; then
+    echo "✅ monitor_xapp publisher is running"
 else
-    echo "❌ monitor_xapp container is NOT running"
+    echo "❌ monitor_xapp publisher is not ready"
     docker logs monitor_xapp --tail 50
     exit 1
 fi
 
 # Start UE
 docker compose --env-file "$ENV_FILE" up -d oai-nr-ue
-sleep 20
 
-# Check UE IP
-UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || echo "")
+# Wait up to 60 seconds for UE attachment.
+UE_IP=""
+for _ in {1..30}; do
+    UE_IP=$(docker exec oai-nr-ue ip addr show oaitun_ue1 2>/dev/null | grep -oP 'inet \K[\d.]+' || true)
+    [[ -n "$UE_IP" ]] && break
+    sleep 2
+done
+
 if [[ -z "$UE_IP" ]]; then
     echo "❌ UE has no IP"
     docker logs oai-nr-ue --tail 30
@@ -77,13 +86,13 @@ echo "✅ UE connected: $UE_IP"
 CLIENT_LOG="$(mktemp -t zmq_client.XXXXXX)"
 echo "Starting ZeroMQ client logging to $CLIENT_LOG"
 # Run client for enough messages to capture traffic
-python3 "$REPO_ROOT/plugins/ric_xapps/src/zmq_stats_client.py" --max-messages 20 > "$CLIENT_LOG" 2>&1 &
+timeout 30s python3 "$REPO_ROOT/plugins/ric_xapps/src/zmq_stats_client.py" --max-messages 20 > "$CLIENT_LOG" 2>&1 &
 CLIENT_PID=$!
 
 # Run iperf3 uplink traffic to generate load and MCS changes
 echo "Running iperf3 test to generate traffic..."
 # Send traffic to the CN5G traffic generator (oai-ext-dn)
-docker exec oai-nr-ue iperf3 -u -t 10 -i 1 -b 1M -B 12.1.1.2 -c 192.168.72.135 || true
+docker exec oai-nr-ue iperf3 -u -t 10 -i 1 -b 1M -B 12.1.1.2 -c 192.168.72.135
 
 # Wait for client to finish or timeout
 wait $CLIENT_PID 2>/dev/null || true
@@ -92,20 +101,14 @@ wait $CLIENT_PID 2>/dev/null || true
 if grep -q "UE Stats" "$CLIENT_LOG"; then
     echo "✅ ZeroMQ client received stats"
 
-    # Check for MCS activity
-    # Look for non-zero MCS or just presence of MCS fields
-    if grep -q "MCS" "$CLIENT_LOG"; then
-         echo "✅ MCS values detected in output:"
-         grep "MCS" "$CLIENT_LOG" | head -n 5
-
-         # Optional: Check if we see some traffic related stats
-         if grep -q "PRBs" "$CLIENT_LOG"; then
-             echo "✅ PRB usage detected"
-         fi
+    # Non-zero uplink PRBs confirm that the monitored UE carried test traffic.
+    if grep -Eq "PRBs ↑[1-9][0-9]*" "$CLIENT_LOG"; then
+        echo "✅ Uplink PRB activity detected:"
+        grep "MCS" "$CLIENT_LOG" | head -n 5
     else
-         echo "⚠️ No MCS values found in stats"
-         cat "$CLIENT_LOG"
-         exit 1
+        echo "❌ No uplink PRB activity found in stats"
+        cat "$CLIENT_LOG"
+        exit 1
     fi
 else
     echo "❌ ZeroMQ client received no stats"

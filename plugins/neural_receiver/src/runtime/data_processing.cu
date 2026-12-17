@@ -142,6 +142,40 @@ void reshape_and_pad_32bit(
     );
 }
 
+__global__ void
+split_complex_float16_kernel(
+    __half2 const* __restrict values,
+    uint32_t num_values,
+    __half* __restrict real,
+    __half* __restrict imag
+    ) {
+    uint32_t globalIdx = threadIdx.x + blockDim.x * blockIdx.x;
+    if (globalIdx >= num_values)
+        return;
+
+    __half2 value = values[globalIdx];
+    real[globalIdx] = __low2half(value);
+    imag[globalIdx] = __high2half(value);
+}
+
+void split_complex_float16(
+    cudaStream_t stream,
+    uint16_t const* values,
+    uint32_t num_values,
+    uint16_t* real,
+    uint16_t* imag
+    ) {
+    dim3 threads(256);
+    dim3 blocks(blocks_for(num_values, threads.x));
+
+    split_complex_float16_kernel<<<blocks, threads, 0, stream>>>(
+        reinterpret_cast<__half2 const*>(values),
+        num_values,
+        reinterpret_cast<__half*>(real),
+        reinterpret_cast<__half*>(imag)
+    );
+}
+
 // START marker-quantize-llrs
 __global__ void
 float16_llrs_to_int16_kernel(
@@ -159,8 +193,8 @@ float16_llrs_to_int16_kernel(
     else
         return;
 
-    int16_t s1 = int16_t(__float2int_rn(ldexpf(tuple.x, 8)));
-    int16_t s2 = int16_t(__float2int_rn(ldexpf(tuple.y, 8)));
+    int16_t s1 = int16_t(min(max(__float2int_rn(ldexpf(tuple.x, 8)), -32768), 32767));
+    int16_t s2 = int16_t(min(max(__float2int_rn(ldexpf(tuple.y, 8)), -32768), 32767));
 
     if (2 * globalIdx + 1 < num_llrs)
         reinterpret_cast<uint32_t*>(llrs_i)[globalIdx] = (uint32_t(s2 & 0xffffu) << 16) + uint32_t(s1 & 0xffffu); // note: little endian
@@ -203,6 +237,9 @@ gather_transposed_llrs_kernel(
     if (globalIdx >= num_symbols * num_ofdm_symbols)
         return;
 
+    input += blockIdx.y * num_bits_per_symbol * max_num_symbols * max_num_ofdm_symbols;
+    output += blockIdx.y * num_bits_per_symbol * num_symbols * num_ofdm_symbols;
+
     uint32_t globalInIdx = globalIdx + globalIdx / num_ofdm_symbols * (max_num_ofdm_symbols - num_ofdm_symbols);
 
     int16_t llrs[8];
@@ -229,11 +266,12 @@ void gather_transposed_llrs(
     int16_t* outputs,
     uint32_t num_symbols,
     uint32_t num_ofdm_symbols,
-    uint32_t num_bits
+    uint32_t num_bits,
+    uint32_t num_batches
     ) {
 
     dim3 threads(256);
-    dim3 blocks(blocks_for(num_symbols * num_ofdm_symbols, threads.x));
+    dim3 blocks(blocks_for(num_symbols * num_ofdm_symbols, threads.x), num_batches);
 
     gather_transposed_llrs_kernel<<<blocks, threads, 0, stream>>>(
         inputs,
@@ -312,6 +350,21 @@ NB_MODULE(data_processing, m) {
 
         return nb::ndarray<nb::numpy, uint32_t, nb::ndim<4>>(data, {out_shape[0], out_shape[1], out_shape[2], out_shape[3]}, owner);
     });
+    m.def("split_complex_float16", [](const nb::ndarray<__half, nb::shape<-1, 2>, nb::device::cpu>& values) {
+        size_t num_values = values.shape(0);
+        __half *data = nullptr;
+        cudaMallocManaged((void**) &data, std::max(sizeof(*data) * 2 * num_values, (size_t) 16));
+        nb::capsule owner(data, [](void *p) noexcept { cudaFree(p); });
+
+        cudaHostRegister(values.data(), sizeof(*values.data()) * values.size(), cudaHostRegisterDefault);
+        uint16_t const *mappedData = nullptr;
+        cudaHostGetDevicePointer((void**) &mappedData, (void*) values.data(), 0);
+        split_complex_float16(0, mappedData, num_values, (uint16_t*) data, (uint16_t*) data + num_values);
+        cudaDeviceSynchronize();
+        cudaHostUnregister(values.data());
+
+        return nb::ndarray<nb::numpy, __half, nb::ndim<2>>(data, {2, num_values}, owner);
+    });
     m.def("gather_transposed_llrs", [](const nb::ndarray<int16_t, nb::shape<-1, -1, -1>, nb::device::cpu>& llrs,
                                        const std::array<size_t, 2>& out_shape) {
         int16_t *data = new int16_t[llrs.size()];
@@ -322,7 +375,7 @@ NB_MODULE(data_processing, m) {
         cudaHostRegister(llrs.data(), sizeof(*llrs.data()) * llrs.size(), cudaHostRegisterDefault);
         int16_t const *mappedData = nullptr;
         cudaHostGetDevicePointer((void**) &mappedData, (void*) llrs.data(), 0);
-        gather_transposed_llrs(0, mappedData, llrs.shape(1), llrs.shape(2), data, out_shape[0], out_shape[1], llrs.shape(0));
+        gather_transposed_llrs(0, mappedData, llrs.shape(1), llrs.shape(2), data, out_shape[0], out_shape[1], llrs.shape(0), 1);
         cudaDeviceSynchronize();
         cudaHostUnregister(llrs.data());
 

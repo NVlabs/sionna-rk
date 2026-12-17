@@ -28,7 +28,7 @@ int32_t demapper_shutdown( void )
 
 // No custom code, trigger default handling by returning 0 for unhandled
 
-int demapper_compute_llr(int32_t *rxdataF_comp,
+int demapper_compute_llr(c16_t *rxdataF_comp,
                          c16_t *ul_ch_mag,
                          c16_t *ul_ch_magb,
                          c16_t *ul_ch_magc,

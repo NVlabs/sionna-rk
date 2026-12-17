@@ -114,9 +114,6 @@ void init_channel_emulator_libs(const NR_DL_FRAME_PARMS *fp)
     const char *cir_folder_path = cir_folder_path_param;
     int cir_zmq_num_taps = cir_zmq_num_taps_param;
 
-    printf("Channel emulation enabled: CIR source=cir_file, folder=%s, num_taps=%d\n",
-           cir_folder_path, cir_zmq_num_taps);
-
     // Channel emulation plugins - two mutually exclusive sources
     if (cir_zmq_num_taps > 0 && fp != NULL) {
         // ZMQ-based CIR source (takes priority over cir_folder)
@@ -170,12 +167,20 @@ void init_channel_emulator_worker_thread(void)
         cir_file_interface.init_thread();
 }
 
-const void *channel_emulator_cir_read_and_apply(void)
+const void *channel_emulator_cir_read_and_apply(int new_slot)
 {
     if (!cir_read_fn) return NULL;
 
-    // Read CIR data from the active source
-    const void *cir_data = cir_read_fn();
+    // Read CIR data from the active source. Every read of a file-based scene
+    // advances it by one slot. So that the scene is played at one CIR slot per
+    // slot, only the receive path (new_slot) reads; the transmit path reuses
+    // the CIRs of that slot. The ZMQ source always returns its latest CIRs.
+    static const void *current_cir = NULL;
+    const void *cir_data = __atomic_load_n(&current_cir, __ATOMIC_ACQUIRE);
+    if (new_slot || cir_zmq_active || !cir_data) {
+        cir_data = cir_read_fn();
+        __atomic_store_n(&current_cir, cir_data, __ATOMIC_RELEASE);
+    }
 
     // Update channel emulator sigma values from the CIR source
     if (cir_get_sigma_scaling_fn && chn_emu_interface.set_sigma_scaling)

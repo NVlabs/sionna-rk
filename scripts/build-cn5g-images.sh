@@ -22,18 +22,10 @@ check_docker_group() {
 
 # Default values
 path="$(pwd)"
-tag="v2.1.10"
+tag="v2.2.2"
 debug_opts=""
 
 check_docker_group
-
-if id -nG "$USER" | grep -qw docker; then
-    echo "Checking: $USER is a member of the docker group"
-else
-    echo "$USER needs to be a member of the docker group"
-    echo "Execute 'sudo usermod -aG docker $USER' and logout and log back in to refresh membership."
-    exit 1
-fi
 
 # Parse command-line arguments
 while [[ $# -gt 0 ]]; do
@@ -77,25 +69,25 @@ pushd "$oai_path"
 
 echo "Building OAI 5G Core network docker images...."
 echo "AMF"
-docker build ${debug_opts} --target oai-amf --tag oai-amf:${tag} --file component/oai-amf/docker/Dockerfile.amf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-amf
+docker build ${debug_opts} --target oai-amf --tag oaisoftwarealliance/oai-amf:${tag} --file component/oai-amf/docker/Dockerfile.amf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-amf
 echo "SMF"
-docker build ${debug_opts} --target oai-smf --tag oai-smf:${tag} --file component/oai-smf/docker/Dockerfile.smf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-smf
+docker build ${debug_opts} --target oai-smf --tag oaisoftwarealliance/oai-smf:${tag} --file component/oai-smf/docker/Dockerfile.smf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-smf
 echo "NRF"
-docker build ${debug_opts} --target oai-nrf --tag oai-nrf:${tag} --file component/oai-nrf/docker/Dockerfile.nrf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-nrf
+docker build ${debug_opts} --target oai-nrf --tag oaisoftwarealliance/oai-nrf:${tag} --file component/oai-nrf/docker/Dockerfile.nrf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-nrf
 echo "AUSF"
-docker build ${debug_opts} --target oai-ausf --tag oai-ausf:${tag} --file component/oai-ausf/docker/Dockerfile.ausf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-ausf
+docker build ${debug_opts} --target oai-ausf --tag oaisoftwarealliance/oai-ausf:${tag} --file component/oai-ausf/docker/Dockerfile.ausf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-ausf
 echo "UDM"
-docker build ${debug_opts} --target oai-udm --tag oai-udm:${tag} --file component/oai-udm/docker/Dockerfile.udm.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-udm
+docker build ${debug_opts} --target oai-udm --tag oaisoftwarealliance/oai-udm:${tag} --file component/oai-udm/docker/Dockerfile.udm.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-udm
 echo "UDR"
-docker build ${debug_opts} --target oai-udr --tag oai-udr:${tag} --file component/oai-udr/docker/Dockerfile.udr.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-udr
+docker build ${debug_opts} --target oai-udr --tag oaisoftwarealliance/oai-udr:${tag} --file component/oai-udr/docker/Dockerfile.udr.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-udr
 echo "NSSF"
-docker build ${debug_opts} --target oai-nssf --tag oai-nssf:${tag} --file component/oai-nssf/docker/Dockerfile.nssf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-nssf
+docker build ${debug_opts} --target oai-nssf --tag oaisoftwarealliance/oai-nssf:${tag} --file component/oai-nssf/docker/Dockerfile.nssf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-nssf
 echo "UPF"
-docker build ${debug_opts} --target oai-upf --tag oai-upf:${tag} --file component/oai-upf/docker/Dockerfile.upf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-upf
+docker build ${debug_opts} --target oai-upf --tag oaisoftwarealliance/oai-upf:${tag} --file component/oai-upf/docker/Dockerfile.upf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-upf
 echo "LMF"
-docker build ${debug_opts} --target oai-lmf --tag oai-lmf:${tag} --file component/oai-lmf/docker/Dockerfile.lmf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-lmf
+docker build ${debug_opts} --target oai-lmf --tag oaisoftwarealliance/oai-lmf:${tag} --file component/oai-lmf/docker/Dockerfile.lmf.ubuntu --build-arg BASE_IMAGE=ubuntu:22.04 component/oai-lmf
 echo "Traffic Generator"
 cd ci-scripts
-docker build ${debug_opts} --target trf-gen-cn5g --tag trf-gen-cn5g:latest --file Dockerfile.traffic.generator.ubuntu .
+docker build ${debug_opts} --target trf-gen-cn5g --tag oaisoftwarealliance/trf-gen-cn5g:noble --file Dockerfile.traffic.generator.ubuntu .
 
 popd

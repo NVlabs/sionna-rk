@@ -32,6 +32,14 @@ void reshape_and_pad_32bit(
     uint32_t max_num_dim3
     );
 
+void split_complex_float16(
+    cudaStream_t stream,
+    uint16_t const* values, // interleaved real/imag pairs
+    uint32_t num_values,
+    uint16_t* real,
+    uint16_t* imag
+    );
+
 void gather_transposed_llrs(
     cudaStream_t stream,
     int16_t const* inputs,
@@ -40,5 +48,6 @@ void gather_transposed_llrs(
     int16_t* outputs,
     uint32_t num_symbols,
     uint32_t num_ofdm_symbols,
-    uint32_t num_bits
+    uint32_t num_bits,
+    uint32_t num_batches
     );

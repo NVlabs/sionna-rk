@@ -195,6 +195,7 @@ static int illa_select_mcs(float effective_snr, int mcs_table_idx, int max_mcs, 
         max_mcs = max_mcs_allowed;
     }
 
+    // START marker-illa-scan
     int selected_mcs = min_mcs;
     for (int mcs = max_mcs; mcs >= min_mcs; mcs--) {
         if (effective_snr > snr_at_target_bler[mcs_table_idx][mcs]) {
@@ -202,6 +203,7 @@ static int illa_select_mcs(float effective_snr, int mcs_table_idx, int max_mcs, 
             break;
         }
     }
+    // END marker-illa-scan
     return selected_mcs;
 }
 
@@ -277,6 +279,12 @@ void init_bler_sigma_fit_table(const char *awgn_results_dir, const char *bler_si
                 case 1:
                     // table_index
                     mcs_table_idx = strtol(token, NULL, 10) - 1;
+                    if (mcs_table_idx < 0 || mcs_table_idx >= NUM_MCS_TABLES_DEFINED) {
+                        LOG_E(NR_MAC, "BLER FILE ERROR - MCS table not supported\n");
+                        free(line);
+                        fclose(pFile);
+                        abort();
+                    }
                     break;
                 case 2:
                     // MCS
@@ -403,12 +411,13 @@ int link_adaptation_get_mcs_from_bler(const NR_bler_options_t *bler_options,
     const int mcs_table_idx = current_BWP->mcsTableIdx;
     const int max_mcs_table = mcs_table_idx == 1 ? 27 : 28;
     const int max_mcs_allowed = min(max_mcs_table, bler_options->max_mcs);
-
-    if (current_BWP->mcsTableIdx == 2) {
-        LOG_E(MAC, "UE %04x uses PDSCH MCS Table 3, currently not supported by OLLA!\n", rnti);
-    }
-
     const uint8_t old_mcs = min(bler_stats->mcs, max_mcs_allowed);
+
+    if (mcs_table_idx < 0 || mcs_table_idx >= NUM_MCS_TABLES_DEFINED) {
+        LOG_E(MAC, "UE %04x uses unsupported PDSCH MCS table %d; keeping MCS %u\n",
+              rnti, mcs_table_idx + 1, old_mcs);
+        return old_mcs;
+    }
 
     // The DL scheduler invokes us every DL slot (~500 us), but HARQ feedback
     // only lands every few ms. Between feedback arrivals mcs_history is empty

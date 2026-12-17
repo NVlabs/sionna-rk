@@ -39,9 +39,6 @@ int load_receiver_lib( char *version, receiver_interface_t *interface )
 
     int ret;
     ret = load_module_version_shlib( libname, version, shlib_fdesc, sizeofArray(shlib_fdesc), NULL );
-    if (ret)
-        printf("Error loading %s_%s, ignoring receiver plugin", libname, version);
-    fflush(stdout);
     if (ret && strcmp(libname, "receiver") == 0 && (!version || !version[0] || strcmp(version, "orig") == 0))
         return ret; // receiver lib is optional
     else

@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 #include "openair1/PHY/TOOLS/tools_defs.h"
 #include "openair1/PHY/defs_gNB.h"
 #include "openair1/PHY/NR_REFSIG/dmrs_nr.h"
+#include "nr_receiver_defs.h"
 #include "PHY/sse_intrin.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -47,6 +48,27 @@ void trt_receiver_decode(struct TRTContext* context_, cudaStream_t stream, int16
 // Plugin Init / Shutdown
 
 static __thread struct TRTContext* context;
+
+// Largest PUSCH the receiver handles; other allocations fall back to the OAI receiver.
+#define MAX_NUM_PRB 273
+#define MAX_NUM_OFDM_SYMBOLS 13
+#define NUM_DMRS_SYMBOLS 3 // fixed by the neural receiver model
+#define MAX_NUM_RE_PER_SYM (NR_NB_SC_PER_RB * MAX_NUM_PRB)
+
+// per-thread I/O buffers, sized for the largest PUSCH
+static __thread c16_t* symbols;
+static __thread c16_t* h_hat;
+static __thread int16_t* outputs;
+
+static int allocate_thread_buffers(void) {
+    if (!symbols)
+        symbols = malloc(sizeof(*symbols) * MAX_NUM_RE_PER_SYM * MAX_NUM_OFDM_SYMBOLS);
+    if (!h_hat)
+        h_hat = malloc(sizeof(*h_hat) * MAX_NUM_RE_PER_SYM / 2 * NUM_DMRS_SYMBOLS);
+    if (!outputs)
+        outputs = malloc(sizeof(*outputs) * MAX_NUM_RE_PER_SYM * MAX_NUM_OFDM_SYMBOLS * 4);
+    return symbols && h_hat && outputs ? 0 : -1;
+}
 
 #define MAX_WORKER_THREADS 128
 static unsigned int local_thread_count;
@@ -204,7 +226,7 @@ int32_t receiver_init_thread( void ) {
     }
     if (!context)
         return -1;
-    return 0;
+    return allocate_thread_buffers();
 }
 
 int32_t receiver_shutdown( void )
@@ -221,7 +243,7 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
                          frame_t frame,
                          NR_DL_FRAME_PARMS *frame_parms,
                          NR_gNB_PUSCH *pusch_vars,
-                         nfapi_nr_pusch_pdu_t *rel15_ul,
+                         const nfapi_nr_pusch_pdu_t *rel15_ul,
                          c16_t **rxFs,
                          c16_t **ul_chs,
                          int16_t *llr,
@@ -236,10 +258,17 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
       context = trt_receiver_init(1);
       fflush(stdout);
   }
-
-  if (rel15_ul->qam_mod_order < 4)
+  if (allocate_thread_buffers())
     return 0;
-  AssertFatal(rel15_ul->qam_mod_order == 4, "Only mod order <= QAM16 supported by NRX");
+
+  // The neural receiver is trained for single-layer QAM16 only.
+  // Returning 0 leaves the PUSCH to the OAI receiver.
+  if (rel15_ul->qam_mod_order != 4 || rel15_ul->nrOfLayers != 1)
+    return 0;
+  if (rel15_ul->rb_size < 1 || rel15_ul->rb_size > MAX_NUM_PRB)
+    return 0;
+  if (__builtin_popcount(rel15_ul->ul_dmrs_symb_pos & ((1 << 12) - 1)) != NUM_DMRS_SYMBOLS)
+    return 0;
 
   struct timespec ts_begin, ts_cursor, ts_end;
   clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_begin );
@@ -251,6 +280,8 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
 #endif
 
   int num_ofdm_symbols = frame_parms->symbols_per_slot - 1; // Our OAI configs never use last slot
+  if (num_ofdm_symbols > MAX_NUM_OFDM_SYMBOLS)
+    return 0;
   //AssertFatal(num_ofdm_symbols == rel15_ul->nr_of_symbols, "Only full symbol blocks supported currently");
   if (num_ofdm_symbols != rel15_ul->nr_of_symbols || num_symbols != num_ofdm_symbols)
     printf("Only full symbol blocks tested currently, got (%d:%d) for #%d out of %d\n", start_symbol, start_symbol+num_symbols, rel15_ul->nr_of_symbols, num_ofdm_symbols);
@@ -259,8 +290,8 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
   int nb_re_per_sym = NR_NB_SC_PER_RB * rel15_ul->rb_size;
   int nb_re = num_symbols * nb_re_per_sym;
 
-  int start_re = (frame_parms->first_carrier_offset + (rel15_ul->rb_start + rel15_ul->bwp_start) * NR_NB_SC_PER_RB) % frame_parms->ofdm_symbol_size;
-  int re_wrap_offset = frame_parms->ofdm_symbol_size;
+  // rxdataF is indexed by carrier subcarrier
+  int start_re = (rel15_ul->rb_start + rel15_ul->bwp_start) * NR_NB_SC_PER_RB;
 
   int32_t dmrs_symb_pos[12] = { 0 };
   uint32_t num_dmrs_symb_pos = 0;
@@ -269,10 +300,8 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
       dmrs_symb_mask ^= 1 << dmrs_symb_pos[num_dmrs_symb_pos++];
   }
 
-  c16_t* symbols = alloca(sizeof(int16_t) * 1 * 2 * nb_re_per_sym * num_ofdm_symbols);
-  memset(symbols, 0, sizeof(int16_t) * 1 * 2 * nb_re_per_sym * num_ofdm_symbols);
-  c16_t* h_hat = alloca(sizeof(int16_t) * 1 * 2 * nb_re_per_sym / 2 * num_dmrs_symb_pos);
-  memset(h_hat, 0, sizeof(int16_t) * 1 * 2 * nb_re_per_sym / 2 * num_dmrs_symb_pos);
+  memset(symbols, 0, sizeof(*symbols) * nb_re_per_sym * num_ofdm_symbols);
+  memset(h_hat, 0, sizeof(*h_hat) * nb_re_per_sym / 2 * num_dmrs_symb_pos);
 
   float norm_scale = 0.0;
   int norm_scale_count = 0;
@@ -286,8 +315,7 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
 
     int is_dmrs = (rel15_ul->ul_dmrs_symb_pos & (1 << symbol)) != 0;
 
-    //AssertFatal(start_re + nb_re_per_sym <= frame_parms->ofdm_symbol_size, "Start offset %d overlaps %d with %d REs\n", start_re, nb_re_per_sym, frame_parms->ofdm_symbol_size);
-    for(int i = 0, k = start_re; i < nb_re_per_sym; k = (k+1 < re_wrap_offset ? k+1 : 0), ++i) {
+    for(int i = 0, k = start_re; i < nb_re_per_sym; ++k, ++i) {
         c16_t rxs = rxF[k];
         symbols[num_ofdm_symbols * i + symbol] = rxs;
 
@@ -314,8 +342,6 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
   int32_t subcarrier_pos[] = { 0, 2, 4, 6, 8, 10 };
   int16_t port_mask[] = { 1 };
 
-  int16_t* outputs = alloca(sizeof(int16_t) * 1 * nb_re_per_sym * num_ofdm_symbols * 4);
-
   clock_gettime( TIMESTAMP_CLOCK_SOURCE, &ts_end );
   unsigned long long time_ns;
   unsigned message_count;
@@ -339,6 +365,8 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
   // transpose
   for(int s = 0; s < num_symbols; s++ ) {
     int symbol = start_symbol+s;
+    if (lengths[symbol] == 0) // DMRS symbol without data, llr has no room for it
+      continue;
     int16_t *llrs_symbol = &llr[pusch_vars->llr_offset[symbol] * 1];
 
     int is_dmrs = (rel15_ul->ul_dmrs_symb_pos & (1 << symbol)) != 0;

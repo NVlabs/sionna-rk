@@ -1,15 +1,14 @@
 diff --git docker-compose.override.yaml docker-compose.override.yaml
 new file mode 100644
-index 0000000..5b1ed24
+index 0000000..dcd5a5f
 --- /dev/null
 +++ docker-compose.override.yaml
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,20 @@
 +#
 +# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +# SPDX-License-Identifier: Apache-2.0
 +#
-+# this is a template. remove the .template extension to use
-+# contents of this file will be merged automatically with docker-compose.yaml
++# contents of this file are merged automatically with docker-compose.yaml
 +# uncomment the relevant lines
 +
 +services:
@@ -18,7 +17,7 @@ index 0000000..5b1ed24
 +      ##### Profiling tools if needed
 +      # - /opt/nvidia/nsight-systems/:/opt/nvidia/nsight-systems
 +    ##### Run gdbserver for debugging
-+    #command: ["gdbserver",":7777","/opt/oai-gnb/bin/nr-softmodem","-O","/opt/oai-gnb/etc/gnb.conf"]
++    #command: ["gdbserver",":7777","/opt/oai-gnb/bin/nr-softmodem"]
 +    # Profile with Nsight Systems
 +    #stdin_open: true # docker run -i
 +    #tty: true        # docker run -t
@@ -26,10 +25,12 @@ index 0000000..5b1ed24
 +    #cap_add:
 +    # - SYS_ADMIN
 diff --git docker-compose.yaml docker-compose.yaml
-index d531b15..a766cc0 100644
+index 7f715f8..8152448 100644
 --- docker-compose.yaml
 +++ docker-compose.yaml
-@@ -1,11 +1,14 @@
+@@ -1,13 +1,14 @@
+-# SPDX-License-Identifier: MIT
+-
 +#
 +# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 +# SPDX-License-Identifier: Apache-2.0
@@ -37,9 +38,10 @@ index d531b15..a766cc0 100644
  services:
      mysql:
 -        container_name: "rfsim5g-mysql"
-+        container_name: "oai-mysql"
-         image: mysql:8.0
+-        image: mysql:9.6
 -        init: true
++        container_name: "oai-mysql"
++        image: mysql:8.0
          volumes:
 -            - ./oai_db.sql:/docker-entrypoint-initdb.d/oai_db.sql
 -            - ./mysql-healthcheck.sh:/tmp/mysql-healthcheck.sh
@@ -48,7 +50,7 @@ index d531b15..a766cc0 100644
          environment:
              - TZ=Europe/Paris
              - MYSQL_DATABASE=oai_db
-@@ -14,8 +17,6 @@ services:
+@@ -16,8 +17,6 @@ services:
              - MYSQL_ROOT_PASSWORD=linux
          healthcheck:
              test: /bin/bash -c "/tmp/mysql-healthcheck.sh"
@@ -57,14 +59,14 @@ index d531b15..a766cc0 100644
              interval: 10s
              timeout: 5s
              retries: 30
-@@ -23,44 +24,49 @@ services:
+@@ -25,44 +24,49 @@ services:
              public_net:
                  ipv4_address: 192.168.71.131
      oai-amf:
 -        container_name: "rfsim5g-oai-amf"
--        image: oaisoftwarealliance/oai-amf:v2.1.9
+-        image: oaisoftwarealliance/oai-amf:v2.2.2
 +        container_name: "oai-amf"
-+        image: oaisoftwarealliance/oai-amf:${AMF_TAG:-v2.1.10}
++        image: oaisoftwarealliance/oai-amf:${AMF_TAG:-v2.2.2}
          environment:
 -            - TZ=Europe/paris
 +            - TZ=Europe/Paris
@@ -79,14 +81,14 @@ index d531b15..a766cc0 100644
                  ipv4_address: 192.168.71.132
      oai-smf:
 -        container_name: "rfsim5g-oai-smf"
--        image: oaisoftwarealliance/oai-smf:v2.1.9
+-        image: oaisoftwarealliance/oai-smf:v2.2.2
 +        container_name: "oai-smf"
-+        image: oaisoftwarealliance/oai-smf:${SMF_TAG:-v2.1.10}
++        image: oaisoftwarealliance/oai-smf:${SMF_TAG:-v2.2.2}
          environment:
              - TZ=Europe/Paris
          volumes:
 -            - ./mini_nonrf_config.yaml:/openair-smf/etc/config.yaml
-+            - ${MINI_CONFIG:-../common/sys_config.yaml}:/openair-smf/etc/config.yaml
++            - ${SYSTEM_CONFIG:-../common/sys_config.yaml}:/openair-smf/etc/config.yaml
          depends_on:
              - oai-amf
          networks:
@@ -94,10 +96,10 @@ index d531b15..a766cc0 100644
                  ipv4_address: 192.168.71.133
      oai-upf:
 -        container_name: "rfsim5g-oai-upf"
--        image: oaisoftwarealliance/oai-upf:v2.1.9
+-        image: oaisoftwarealliance/oai-upf:v2.2.2
 -        init: true
 +        container_name: "oai-upf"
-+        image: oaisoftwarealliance/oai-upf:${UPF_TAG:-v2.1.10}
++        image: oaisoftwarealliance/oai-upf:${UPF_TAG:-v2.2.2}
          environment:
              - TZ=Europe/Paris
 +        entrypoint: /bin/bash -c \
@@ -108,7 +110,7 @@ index d531b15..a766cc0 100644
 +                    "/openair-upf/bin/oai_upf -c /openair-upf/etc/config.yaml -o"
          volumes:
 -            - ./mini_nonrf_config.yaml:/openair-upf/etc/config.yaml
-+            - ${MINI_CONFIG:-../common/sys_config.yaml}:/openair-upf/etc/config.yaml
++            - ${SYSTEM_CONFIG:-../common/sys_config.yaml}:/openair-upf/etc/config.yaml
          depends_on:
              - oai-smf
          cap_add:
@@ -120,15 +122,15 @@ index d531b15..a766cc0 100644
          privileged: true
          networks:
              public_net:
-@@ -71,12 +77,13 @@ services:
+@@ -73,12 +77,13 @@ services:
                  interface_name: eth1
      oai-ext-dn:
          privileged: true
 -        container_name: rfsim5g-oai-ext-dn
--        image: oaisoftwarealliance/trf-gen-cn5g:focal
+-        image: oaisoftwarealliance/trf-gen-cn5g:latest
 -        init: true
 +        container_name: oai-ext-dn
-+        image: oaisoftwarealliance/trf-gen-cn5g:${TRFGEN_TAG:-latest}
++        image: oaisoftwarealliance/trf-gen-cn5g:${TRFGEN_TAG:-noble}
          entrypoint: /bin/bash -c \
 -              "iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE;"\
 -              "ip route add 12.1.1.0/24 via 192.168.72.134 dev eth0; sleep infinity"
@@ -139,7 +141,7 @@ index d531b15..a766cc0 100644
          depends_on:
              - oai-upf
          networks:
-@@ -84,320 +91,114 @@ services:
+@@ -86,320 +91,113 @@ services:
                  ipv4_address: 192.168.72.135
          healthcheck:
              test: /bin/bash -c "ping -c 2 192.168.72.134"
@@ -149,7 +151,7 @@ index d531b15..a766cc0 100644
              timeout: 5s
              retries: 5
      oai-gnb:
--        image: ${REGISTRY:-oaisoftwarealliance}/${GNB_IMG:-oai-gnb}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${GNB_IMG:-oai-gnb}:${TAG:-develop}
 -        container_name: rfsim5g-oai-gnb
 -        cap_add:
 -            - SYS_NICE
@@ -166,8 +168,9 @@ index d531b15..a766cc0 100644
          environment:
 -            USE_ADDITIONAL_OPTIONS: -E --rfsim --log_config.global_log_options level,nocolor,time
 +            USE_B2XX: ${USE_B2XX:-}
-+            USE_ADDITIONAL_OPTIONS: ${GNB_RF_OPTIONS:-} --telnetsrv --reorder-thread-disable 1 --log_config.global_log_options level,nocolor,time ${GNB_EXTRA_OPTIONS:-} ${GNB_THREAD_POOL:-}
++            USE_ADDITIONAL_OPTIONS: ${GNB_RF_OPTIONS:-} --telnetsrv --log_config.global_log_options level,nocolor,time ${GNB_EXTRA_OPTIONS:-} ${GNB_THREAD_POOL:-}
              ASAN_OPTIONS: detect_leaks=0
++            SRK_CHN_EMU_PROFILE: ${SRK_CHN_EMU_PROFILE:-0}
          depends_on:
              - oai-ext-dn
          networks:
@@ -176,14 +179,12 @@ index d531b15..a766cc0 100644
 +            e2_net:
 +                ipv4_address: 192.168.73.140
 +        ports:
-+            - 5556:5555
++            - "127.0.0.1:5556:5555"
 +        devices:
 +            - /dev/bus/usb/:/dev/bus/usb/
          volumes:
 -            - ../../conf_files/gnb.sa.band78.106prb.rfsim.yaml:/opt/oai-gnb/etc/gnb.yaml
-+            - /tmp/nvidia-mps:/tmp/nvidia-mps
-+            - /tmp/nvidia-log:/tmp/nvidia-log
-+            - ${GNB_CONFIG:-../common/gnb.sa.usrpb200.24prbs.conf}:/opt/oai-gnb/etc/gnb.conf
++            - ${GNB_CONFIG:-../common/gnb.sa.band78.24prbs.conf}:/opt/oai-gnb/etc/gnb.conf
 +            - ../../plugins:/opt/oai-gnb/plugins # mount all plugins for weights, logs, data capture, etc.
 +        ipc: host
          healthcheck:
@@ -195,7 +196,7 @@ index d531b15..a766cc0 100644
              timeout: 5s
              retries: 5
      oai-nr-ue:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue
 -        cap_drop:
 -            - ALL
@@ -209,7 +210,7 @@ index d531b15..a766cc0 100644
 +            - SYS_NICE   # for thread affinity
 +            - IPC_LOCK   # to avoid page swapping
          environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001100 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001100 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 +            USE_B2XX: ${USE_B2XX:-}
@@ -229,7 +230,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue2:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue2
 -        cap_drop:
 -            - ALL
@@ -238,7 +239,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001101 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001101 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -256,7 +257,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue3:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue3
 -        cap_drop:
 -            - ALL
@@ -265,7 +266,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001102 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001102 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -286,7 +287,7 @@ index d531b15..a766cc0 100644
              timeout: 5s
              retries: 5
 -    oai-nr-ue4:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue4
 -        cap_drop:
 -            - ALL
@@ -295,7 +296,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001103 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001103 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 +    nearRT-RIC:
@@ -319,7 +320,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue5:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue5
 -        cap_drop:
 -            - ALL
@@ -328,7 +329,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001104 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001104 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -355,7 +356,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue6:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue6
 -        cap_drop:
 -            - ALL
@@ -364,7 +365,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001105 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001105 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -382,7 +383,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue7:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue7
 -        cap_drop:
 -            - ALL
@@ -391,7 +392,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001106 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001106 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -409,7 +410,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue8:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue8
 -        cap_drop:
 -            - ALL
@@ -418,7 +419,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001107 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001107 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -436,7 +437,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue9:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue9
 -        cap_drop:
 -            - ALL
@@ -445,7 +446,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001108 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001108 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -463,7 +464,7 @@ index d531b15..a766cc0 100644
 -            timeout: 5s
 -            retries: 5
 -    oai-nr-ue10:
--        image: ${REGISTRY:-oaisoftwarealliance}/${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
+-        image: ${REGISTRY-oaisoftwarealliance/}${NRUE_IMG:-oai-nr-ue}:${TAG:-develop}
 -        container_name: rfsim5g-oai-nr-ue10
 -        cap_drop:
 -            - ALL
@@ -472,7 +473,7 @@ index d531b15..a766cc0 100644
 -            - NET_RAW    # for ping
 -            - SYS_NICE
 -        environment:
--            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001109 -C 3319680000 --rfsimulator.serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
+-            USE_ADDITIONAL_OPTIONS: -E --rfsim -r 106 --numerology 1 --uicc0.imsi 208990100001109 -C 3319680000 --rfsimulator.[0].serveraddr 192.168.71.140 --log_config.global_log_options level,nocolor,time
 -        depends_on:
 -            - oai-gnb
 -        networks:
@@ -523,10 +524,12 @@ index d531b15..a766cc0 100644
 +        driver_opts:
 +            com.docker.network.bridge.name: "e2"
 diff --git flexric.conf flexric.conf
-index 481c4e6..070d35a 100644
+index 6b7f259..070d35a 100644
 --- flexric.conf
 +++ flexric.conf
-@@ -1,5 +1,5 @@
+@@ -1,7 +1,5 @@
+-# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+-
  [NEAR-RIC]
 -NEAR_RIC_IP = 192.168.70.150
 +NEAR_RIC_IP = 192.168.73.154
@@ -534,16 +537,18 @@ index 481c4e6..070d35a 100644
  [XAPP]
  DB_DIR = /tmp/
 diff --git gnb.sa.band78.106prbs.conf gnb.sa.band78.106prbs.conf
-index 0057d9b..5714c09 100644
+index e3fd583..fca9f21 100644
 --- gnb.sa.band78.106prbs.conf
 +++ gnb.sa.band78.106prbs.conf
-@@ -1,4 +1,4 @@
+@@ -1,6 +1,4 @@
+-# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+-
 -Active_gNBs = ( "gNB-in-docker");
 +Active_gNBs = ( "gnb-oai");
  # Asn1_verbosity, choice in: none, info, annoying
  Asn1_verbosity = "none";
  
-@@ -6,17 +6,23 @@ gNBs =
+@@ -8,17 +6,23 @@ gNBs =
  (
   {
      ////////// Identification parameters:
@@ -572,7 +577,7 @@ index 0057d9b..5714c09 100644
  
      servingCellConfigCommon = (
      {
-@@ -26,44 +32,43 @@ gNBs =
+@@ -28,44 +32,43 @@ gNBs =
  
  #  downlinkConfigCommon
      #frequencyInfoDL
@@ -581,10 +586,10 @@ index 0057d9b..5714c09 100644
 -      dl_frequencyBand                                                 = 78;
 -      # this is 3599.94 MHz
 -      dl_absoluteFrequencyPointA                                       = 639996;
-+      # this is 3300.60 MHz + 53*12*30e-3 MHz = 3319.68
-+      absoluteFrequencySSB                                          = 621312;
-+      # this is 3300.60 MHz
-+      dl_absoluteFrequencyPointA                                       = 620040;
++      # this is 3585.72 MHz + 53*12*30e-3 MHz = 3604.80 MHz (GSCN: 7919), same as the other configs
++      absoluteFrequencySSB                                          = 640320;
++      # this is 3585.72 MHz
++      dl_absoluteFrequencyPointA                                       = 639048;
        #scs-SpecificCarrierList
          dl_offstToCarrier                                              = 0;
  # subcarrierSpacing
@@ -633,7 +638,7 @@ index 0057d9b..5714c09 100644
        #rach-ConfigCommon
          #rach-ConfigGeneric
            prach_ConfigurationIndex                                  = 98;
-@@ -71,18 +76,21 @@ gNBs =
+@@ -73,18 +76,21 @@ gNBs =
  #0 = one, 1=two, 2=four, 3=eight
            prach_msg1_FDM                                            = 0;
            prach_msg1_FrequencyStart                                 = 0;
@@ -660,7 +665,7 @@ index 0057d9b..5714c09 100644
  #ra_ContentionResolutionTimer
  #(0..7) 8,16,24,32,40,48,56,64
          ra_ContentionResolutionTimer                                = 7;
-@@ -107,7 +115,9 @@ gNBs =
+@@ -109,7 +115,9 @@ gNBs =
          pucchGroupHopping                                           = 0;
          hoppingId                                                   = 40;
          p0_nominal                                                  = -90;
@@ -671,7 +676,7 @@ index 0057d9b..5714c09 100644
        ssb_PositionsInBurst_Bitmap                                   = 1;
  
  # ssb_periodicityServingCell
-@@ -134,13 +144,14 @@ gNBs =
+@@ -136,13 +144,14 @@ gNBs =
        nrofDownlinkSlots                                             = 7;
        nrofDownlinkSymbols                                           = 6;
        nrofUplinkSlots                                               = 2;
@@ -688,7 +693,7 @@ index 0057d9b..5714c09 100644
      # ------- SCTP definitions
      SCTP :
      {
-@@ -149,55 +160,65 @@ gNBs =
+@@ -151,53 +160,64 @@ gNBs =
          SCTP_OUTSTREAMS = 2;
      };
  
@@ -704,11 +709,11 @@ index 0057d9b..5714c09 100644
 -    {
 -        GNB_IPV4_ADDRESS_FOR_NG_AMF              = "172.21.16.109";
 -        GNB_IPV4_ADDRESS_FOR_NGU                 = "172.21.16.109";
--        GNB_PORT_FOR_S1U                         = 2152; # Spec 2152
+-        GNB_PORT_FOR_NGU                         = 2152; # Spec 2152
 -    };
 +           GNB_IPV4_ADDRESS_FOR_NG_AMF              = "192.168.71.140";
 +           GNB_IPV4_ADDRESS_FOR_NGU                 = "192.168.71.140";
-+           GNB_PORT_FOR_S1U                         = 2152; # Spec 2152
++           GNB_PORT_FOR_NGU                         = 2152; # Spec 2152
 +        };
  
    }
@@ -716,7 +721,6 @@ index 0057d9b..5714c09 100644
  
  MACRLCs = (
 -{
--  num_cc                      = 1;
 -  tr_s_preference             = "local_L1";
 -  tr_n_preference             = "local_RRC";
 -  pusch_TargetSNRx10          = 200;
@@ -724,19 +728,18 @@ index 0057d9b..5714c09 100644
 -  ul_prbblack_SNR_threshold   = 10;
 -}
 +  {
-+    num_cc           = 1;
 +    tr_s_preference  = "local_L1";
 +    tr_n_preference  = "local_RRC";
-+    pusch_TargetSNRx10 = 200;
++    pusch_TargetSNRx10 = 220;
 +    pucch_TargetSNRx10 = 200;
-+    pusch_FailureThres          = 10;
++    # Tolerate short fades before stopping UL scheduling (consecutive PUSCH DTX, not ms).
++    pusch_FailureThres          = 30;
 +    ul_prbblack_SNR_threshold   = 10;
 +  }
  );
  
  L1s = (
  {
-   num_cc = 1;
    tr_n_preference       = "local_mac";
 +  #pusch_proc_threads    = 8;
 +  max_ldpc_iterations   = 8;
@@ -776,13 +779,13 @@ index 0057d9b..5714c09 100644
 +        bf_weights = [0x00007fff, 0x0000];
 +        clock_src = "internal";
 +        tp_cores = [4,5,6,7]; # ru thread pool cores
-+        #num_tp_cores   = 4;
++        num_tp_cores = 4;
 +        ru_thread_core = 3;
 +    }
  );
  
  
-@@ -227,6 +248,41 @@ log_config :
+@@ -227,6 +247,43 @@ log_config :
    rlc_log_level                         ="info";
    pdcp_log_level                        ="info";
    rrc_log_level                         ="info";
@@ -790,11 +793,13 @@ index 0057d9b..5714c09 100644
 -  f1ap_log_level                        ="debug";
 +  ngap_log_level                        ="info";
 +  f1ap_log_level                        ="info";
-+};
-+
-+rfsimulator: {
-+    serveraddr = "server";
  };
++
++rfsimulator = (
++  {
++    serveraddr = "server";
++  }
++);
 +
 +e2_agent = {
 +  near_ric_ip_addr = "192.168.73.154";
@@ -827,17 +832,18 @@ index 0057d9b..5714c09 100644
 +      );
 +    };
 diff --git gnb.sa.band78.24prbs.conf gnb.sa.band78.24prbs.conf
-index 0057d9b..f522b66 100644
+index e3fd583..9538353 100644
 --- gnb.sa.band78.24prbs.conf
 +++ gnb.sa.band78.24prbs.conf
-@@ -1,4 +1,5 @@
+@@ -1,6 +1,5 @@
+-# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+ 
 -Active_gNBs = ( "gNB-in-docker");
-+
 +Active_gNBs = ( "gNB-oai");
  # Asn1_verbosity, choice in: none, info, annoying
  Asn1_verbosity = "none";
  
-@@ -7,16 +8,26 @@ gNBs =
+@@ -9,16 +8,26 @@ gNBs =
   {
      ////////// Identification parameters:
      gNB_ID    =  0xe00;
@@ -866,7 +872,7 @@ index 0057d9b..f522b66 100644
  
      servingCellConfigCommon = (
      {
-@@ -26,26 +37,26 @@ gNBs =
+@@ -28,26 +37,26 @@ gNBs =
  
  #  downlinkConfigCommon
      #frequencyInfoDL
@@ -900,7 +906,7 @@ index 0057d9b..f522b66 100644
          initialDLBWPsearchSpaceZero                                     = 0;
  
    #uplinkConfigCommon
-@@ -56,11 +67,11 @@ gNBs =
+@@ -58,11 +67,11 @@ gNBs =
  # subcarrierSpacing
  # 0=kHz15, 1=kHz30, 2=kHz60, 3=kHz120
        ul_subcarrierSpacing                                          = 1;
@@ -914,7 +920,7 @@ index 0057d9b..f522b66 100644
  # subcarrierSpacing
  # 0=kHz15, 1=kHz30, 2=kHz60, 3=kHz120
          initialULBWPsubcarrierSpacing                               = 1;
-@@ -71,21 +82,24 @@ gNBs =
+@@ -73,21 +82,24 @@ gNBs =
  #0 = one, 1=two, 2=four, 3=eight
            prach_msg1_FDM                                            = 0;
            prach_msg1_FrequencyStart                                 = 0;
@@ -942,7 +948,7 @@ index 0057d9b..f522b66 100644
          rsrp_ThresholdSSB                                           = 19;
  #prach-RootSequenceIndex_PR
  #1 = 839, 2 = 139
-@@ -107,7 +121,9 @@ gNBs =
+@@ -109,7 +121,9 @@ gNBs =
          pucchGroupHopping                                           = 0;
          hoppingId                                                   = 40;
          p0_nominal                                                  = -90;
@@ -953,7 +959,7 @@ index 0057d9b..f522b66 100644
        ssb_PositionsInBurst_Bitmap                                   = 1;
  
  # ssb_periodicityServingCell
-@@ -134,7 +150,7 @@ gNBs =
+@@ -136,7 +150,7 @@ gNBs =
        nrofDownlinkSlots                                             = 7;
        nrofDownlinkSymbols                                           = 6;
        nrofUplinkSlots                                               = 2;
@@ -962,7 +968,7 @@ index 0057d9b..f522b66 100644
  
        ssPBCH_BlockPower                                             = -25;
    }
-@@ -151,13 +167,13 @@ gNBs =
+@@ -153,13 +167,13 @@ gNBs =
  
  
      ////////// AMF parameters:
@@ -976,12 +982,15 @@ index 0057d9b..f522b66 100644
 -        GNB_IPV4_ADDRESS_FOR_NGU                 = "172.21.16.109";
 +        GNB_IPV4_ADDRESS_FOR_NG_AMF              = "192.168.71.140";
 +        GNB_IPV4_ADDRESS_FOR_NGU                 = "192.168.71.140";
-         GNB_PORT_FOR_S1U                         = 2152; # Spec 2152
+         GNB_PORT_FOR_NGU                         = 2152; # Spec 2152
      };
  
-@@ -171,6 +187,10 @@ MACRLCs = (
+@@ -170,8 +184,12 @@ MACRLCs = (
+ {
+   tr_s_preference             = "local_L1";
    tr_n_preference             = "local_RRC";
-   pusch_TargetSNRx10          = 200;
+-  pusch_TargetSNRx10          = 200;
++  pusch_TargetSNRx10          = 220;
    pucch_TargetSNRx10          = 200;
 +  pusch_FailureThres          = 30;
 +  #ul_max_mcs                  = 14;
@@ -990,9 +999,9 @@ index 0057d9b..f522b66 100644
    ul_prbblack_SNR_threshold   = 10;
  }
  );
-@@ -179,28 +199,39 @@ L1s = (
+@@ -179,28 +197,39 @@ MACRLCs = (
+ L1s = (
  {
-   num_cc = 1;
    tr_n_preference       = "local_mac";
 -  prach_dtx_threshold   = 120;
 -  pucch0_dtx_threshold  = 100;
@@ -1025,9 +1034,9 @@ index 0057d9b..f522b66 100644
 +  #beamforming 1x4 matrix:
 +  bf_weights = [0x00007fff, 0x0000, 0x0000, 0x0000];
    clock_src = "internal";
-+  tp_cores = [3,4]; # ru thread pool cores
-+  #num_tp_cores   = 4;
-+  ru_thread_core = 5;
++  tp_cores = [4,5,6,7];
++  num_tp_cores = 2; # Safe on six-core boards; Thor and Spark use all four with USRP.
++  ru_thread_core = 3;
  }
  );
  
@@ -1036,7 +1045,7 @@ index 0057d9b..f522b66 100644
  security = {
    # preferred ciphering algorithms
    # the first one of the list that an UE supports in chosen
-@@ -227,6 +258,42 @@ log_config :
+@@ -227,6 +256,44 @@ log_config :
    rlc_log_level                         ="info";
    pdcp_log_level                        ="info";
    rrc_log_level                         ="info";
@@ -1044,11 +1053,13 @@ index 0057d9b..f522b66 100644
 -  f1ap_log_level                        ="debug";
 +  ngap_log_level                        ="info";
 +  f1ap_log_level                        ="info";
-+};
-+
-+rfsimulator: {
-+    serveraddr = "server";
  };
++
++rfsimulator = (
++  {
++    serveraddr = "server";
++  }
++);
 +
 +
 +e2_agent = {
@@ -1082,16 +1093,18 @@ index 0057d9b..f522b66 100644
 +      );
 +    };
 diff --git gnb.sa.band78.51prbs.conf gnb.sa.band78.51prbs.conf
-index 0057d9b..e7616b8 100644
+index e3fd583..10b980d 100644
 --- gnb.sa.band78.51prbs.conf
 +++ gnb.sa.band78.51prbs.conf
-@@ -1,4 +1,4 @@
+@@ -1,6 +1,4 @@
+-# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+-
 -Active_gNBs = ( "gNB-in-docker");
 +Active_gNBs = ( "gNB-oai");
  # Asn1_verbosity, choice in: none, info, annoying
  Asn1_verbosity = "none";
  
-@@ -7,16 +7,19 @@ gNBs =
+@@ -9,16 +7,19 @@ gNBs =
   {
      ////////// Identification parameters:
      gNB_ID    =  0xe00;
@@ -1113,23 +1126,32 @@ index 0057d9b..e7616b8 100644
  
      servingCellConfigCommon = (
      {
-@@ -26,11 +29,11 @@ gNBs =
+@@ -28,11 +29,11 @@ gNBs =
  
  #  downlinkConfigCommon
      #frequencyInfoDL
 -      # this is 3610.56 MHz
 -      absoluteFrequencySSB                                             = 640704;
-+      # this is 3300.30 MHz + (19 PRBs + 10 SCs)@30kHz SCS (GSCN: 7715)
-+      absoluteFrequencySSB                                             = 620736;
++      # this is 3595.62 MHz + (25 PRBs + 6 SCs)@30kHz SCS = 3604.80 MHz (GSCN: 7919), same as the other configs
++      absoluteFrequencySSB                                             = 640320;
        dl_frequencyBand                                                 = 78;
 -      # this is 3599.94 MHz
 -      dl_absoluteFrequencyPointA                                       = 639996;
-+      # this is 3300.30 MHz
-+      dl_absoluteFrequencyPointA                                       = 620020;
++      # this is 3595.62 MHz (carrier center 3604.80 MHz)
++      dl_absoluteFrequencyPointA                                       = 639708;
        #scs-SpecificCarrierList
          dl_offstToCarrier                                              = 0;
  # subcarrierSpacing
-@@ -71,17 +74,20 @@ gNBs =
+@@ -47,7 +48,7 @@ gNBs =
+ # 0=kHz15, 1=kHz30, 2=kHz60, 3=kHz120
+         initialDLBWPsubcarrierSpacing                                   = 1;
+       #pdcch-ConfigCommon
+-        initialDLBWPcontrolResourceSetZero                              = 12;
++        initialDLBWPcontrolResourceSetZero                              = 11;
+         initialDLBWPsearchSpaceZero                                     = 0;
+ 
+   #uplinkConfigCommon
+@@ -73,17 +74,20 @@ gNBs =
  #0 = one, 1=two, 2=four, 3=eight
            prach_msg1_FDM                                            = 0;
            prach_msg1_FrequencyStart                                 = 0;
@@ -1152,7 +1174,7 @@ index 0057d9b..e7616b8 100644
          ssb_perRACH_OccasionAndCB_PreamblesPerSSB                   = 14;
  #ra_ContentionResolutionTimer
  #(0..7) 8,16,24,32,40,48,56,64
-@@ -107,7 +113,9 @@ gNBs =
+@@ -109,7 +113,9 @@ gNBs =
          pucchGroupHopping                                           = 0;
          hoppingId                                                   = 40;
          p0_nominal                                                  = -90;
@@ -1163,7 +1185,7 @@ index 0057d9b..e7616b8 100644
        ssb_PositionsInBurst_Bitmap                                   = 1;
  
  # ssb_periodicityServingCell
-@@ -134,7 +142,7 @@ gNBs =
+@@ -136,7 +142,7 @@ gNBs =
        nrofDownlinkSlots                                             = 7;
        nrofDownlinkSymbols                                           = 6;
        nrofUplinkSlots                                               = 2;
@@ -1172,7 +1194,7 @@ index 0057d9b..e7616b8 100644
  
        ssPBCH_BlockPower                                             = -25;
    }
-@@ -151,13 +159,13 @@ gNBs =
+@@ -153,13 +159,13 @@ gNBs =
  
  
      ////////// AMF parameters:
@@ -1186,12 +1208,15 @@ index 0057d9b..e7616b8 100644
 -        GNB_IPV4_ADDRESS_FOR_NGU                 = "172.21.16.109";
 +        GNB_IPV4_ADDRESS_FOR_NG_AMF              = "192.168.71.140";
 +        GNB_IPV4_ADDRESS_FOR_NGU                 = "192.168.71.140";
-         GNB_PORT_FOR_S1U                         = 2152; # Spec 2152
+         GNB_PORT_FOR_NGU                         = 2152; # Spec 2152
      };
  
-@@ -171,6 +179,10 @@ MACRLCs = (
+@@ -170,8 +176,12 @@ MACRLCs = (
+ {
+   tr_s_preference             = "local_L1";
    tr_n_preference             = "local_RRC";
-   pusch_TargetSNRx10          = 200;
+-  pusch_TargetSNRx10          = 200;
++  pusch_TargetSNRx10          = 220;
    pucch_TargetSNRx10          = 200;
 +  pusch_FailureThres          = 10;
 +  #ul_max_mcs                  = 9;
@@ -1200,9 +1225,9 @@ index 0057d9b..e7616b8 100644
    ul_prbblack_SNR_threshold   = 10;
  }
  );
-@@ -179,28 +191,37 @@ L1s = (
+@@ -179,28 +189,37 @@ MACRLCs = (
+ L1s = (
  {
-   num_cc = 1;
    tr_n_preference       = "local_mac";
 +  #pusch_proc_threads    = 8;
 +  max_ldpc_iterations   = 8;
@@ -1233,8 +1258,8 @@ index 0057d9b..e7616b8 100644
 +  #beamforming 1x4 matrix:
 +  bf_weights = [0x00007fff, 0x0000, 0x0000, 0x0000];
    clock_src = "internal";
-+  tp_cores = [4,5,6,7]; # ru thread pool cores
-+  #num_tp_cores   = 4;
++  tp_cores = [4,5,6,7];
++  num_tp_cores = 2; # Safe on six-core boards; Thor and Spark use all four with USRP.
 +  ru_thread_core = 3;
  }
  );
@@ -1243,7 +1268,7 @@ index 0057d9b..e7616b8 100644
  security = {
    # preferred ciphering algorithms
    # the first one of the list that an UE supports in chosen
-@@ -227,6 +248,42 @@ log_config :
+@@ -227,6 +246,44 @@ log_config :
    rlc_log_level                         ="info";
    pdcp_log_level                        ="info";
    rrc_log_level                         ="info";
@@ -1251,12 +1276,14 @@ index 0057d9b..e7616b8 100644
 -  f1ap_log_level                        ="debug";
 +  ngap_log_level                        ="info";
 +  f1ap_log_level                        ="info";
-+};
-+
-+
-+rfsimulator: {
-+    serveraddr = "server";
  };
++
++
++rfsimulator = (
++  {
++    serveraddr = "server";
++  }
++);
 +
 +e2_agent = {
 +  near_ric_ip_addr = "192.168.73.154";
@@ -1288,106 +1315,30 @@ index 0057d9b..e7616b8 100644
 +        }
 +      );
 +    };
-diff --git mini_nonrf_config.yaml mini_nonrf_config.yaml
-index 10fb5bc..adfe915 100644
---- mini_nonrf_config.yaml
-+++ mini_nonrf_config.yaml
-@@ -54,13 +54,13 @@ nfs:
-       interface_name: eth0
-       port: 38412
-   smf:
--    host: oai-smf
-+    host: 192.168.71.133  # Use IP instead of hostname for N4
-     sbi:
-       port: 80
-       api_version: v1
-       interface_name: eth0
-     n4:
--      interface_name: eth0
-+      host: 192.168.71.133  # Explicitly set SMF N4 IP
-       port: 8805
+diff --git mysql-healthcheck.sh mysql-healthcheck.sh
+index 70da55b..c92efb9 100755
+--- mysql-healthcheck.sh
++++ mysql-healthcheck.sh
+@@ -1,6 +1,4 @@
+ #!/bin/bash
+-# SPDX-License-Identifier: MIT
+-
+ set -eo pipefail
  
-   upf:
-@@ -73,7 +73,7 @@ nfs:
-       interface_name: eth0
-       port: 2152
-     n4:
--      interface_name: eth0
-+      host: 192.168.71.134  # UPF's N4 IP on public_net
-       port: 8805
-     n6:
-       interface_name: eth1
-@@ -96,6 +96,7 @@ database:
- snssais:
-   - &embb_slice1
-     sst: 1
-+    sd: "FFFFFF"  # 6 hex digits, no 0x prefix - matches Quectel modem request
- 
- ############## NF-specific configuration
- amf:
-@@ -111,13 +112,13 @@ amf:
-   statistics_timer_interval: 20  # in seconds
-   emergency_support: false
-   served_guami_list:
--    - mcc: 208
-+    - mcc: 262
-       mnc: 99
-       amf_region_id: 01
-       amf_set_id: 001
-       amf_pointer: 01
-   plmn_support_list:
--    - mcc: 208
-+    - mcc: 262
-       mnc: 99
-       tac: 0x0001
-       nssai:
-@@ -137,19 +138,23 @@ smf:
-     use_local_subscription_info: yes # Use infos from local_subscription_info or from UDM
-     use_local_pcc_rules: yes # Use infos from local_pcc_rules or from PCF
-   upfs:
--    - host: oai-upf
-+    - host: 192.168.71.134  # UPF's N4 on traffic_net (SMF auto-bound to this network) - FIXED: was 192.168.72.134
-       port: 8805
-       config:
-         enable_usage_reporting: no
-         # follows UPFInfo from 3GPP TS 29.510, currently only these values from interfaceUpfInfoList are supported
-       upf_info:
-+        sNssaiUpfInfoList:
-+          - sNssai: *embb_slice1
-+            dnnUpfInfoList:
-+              - dnn: "oai"
-         interfaceUpfInfoList:
-           - interfaceType: "N3"
-             networkInstance: "access.oai.org"
-           - interfaceType: "N6"
-             networkInstance: "core.oai.org"
-   ue_dns:
--    primary_ipv4: "172.21.3.100"
-+    primary_ipv4: "8.8.8.8"
-     primary_ipv6: "2001:4860:4860::8888"
-     secondary_ipv4: "8.8.8.8"
-     secondary_ipv6: "2001:4860:4860::8888"
-@@ -175,7 +180,7 @@ upf:
-   support_features:
-     enable_bpf_datapath: no    # If "on": BPF is used as datapath else simpleswitch is used, DEFAULT= off
-     enable_snat: yes           # If "on": Source natting is done for UE, DEFAULT= off
--  remote_n6_gw: 127.0.0.1      # Dummy host since simple-switch does not use N6 GW
-+  remote_n6_gw: "192.168.72.135"      # Dummy host since simple-switch does not use N6 GW
-   upf_info:
-     sNssaiUpfInfoList:
-       - sNssai: *embb_slice1
+ if [ "$MYSQL_ROOT_PASSWORD" ] && [ -z "$MYSQL_USER" ] && [ -z "$MYSQL_PASSWORD" ]; then
 diff --git nrue.uicc.conf nrue.uicc.conf
-index 5424abe..c42bace 100644
+index 0180b7a..6c7cc29 100644
 --- nrue.uicc.conf
 +++ nrue.uicc.conf
-@@ -1,43 +1,36 @@
+@@ -1,50 +1,35 @@
+-# SPDX-License-Identifier: LicenseRef-CSSL-1.0
+-
  uicc0 = {
 -  imsi = "208990100001100";
 +  imsi = "262990100000832";
    key = "fec86ba6eb707ed08905757b1bb44b8f";
    opc= "C42449363BBAD02B66D16BC975D77CC1";
-   dnn= "oai";
-   nssai_sst=1;
+   pdu_sessions = ({ dnn = "oai"; nssai_sst = 1; });
  }
  
 -position0 = {
@@ -1397,6 +1348,12 @@ index 5424abe..c42bace 100644
 -}
 -
 -thread-pool = "-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1"
+-
+-rfsimulator = (
+-  {
+-    serveraddr = "127.0.0.1";
+-  }
+-);
 -
  #/* configuration for channel modelisation */
  #/* To be included in main config file when */
@@ -1409,8 +1366,8 @@ index 5424abe..c42bace 100644
 -    { # DL, modify on UE side
 -      model_name     = "rfsimu_channel_enB0"
 -      type           = "AWGN";
--      ploss_dB       = 20;
--      noise_power_dB = -4;
+-      ploss_dB       = 10;
+-      noise_power_dB = -19;
 -      forgetfact     = 0;
 -      offset         = 0;
 -      ds_tdl         = 0;
@@ -1418,15 +1375,14 @@ index 5424abe..c42bace 100644
 -    { # UL, modify on gNB side
 -      model_name     = "rfsimu_channel_ue0"
 -      type           = "AWGN";
--      ploss_dB       = 20;
--      noise_power_dB = -2;
+-      ploss_dB       = 10;
+-      noise_power_dB = -17;
 -      forgetfact     = 0;
 -      offset         = 0;
 -      ds_tdl         = 0;
 -    }
 -  );
 -};
-\ No newline at end of file
 +      max_chan = 10;
 +      modellist = "modellist_rfsimu_1";
 +      modellist_rfsimu_1 = (
@@ -1451,39 +1407,308 @@ index 5424abe..c42bace 100644
 +      );
 +    };
 diff --git oai_db.sql oai_db.sql
-index ec5e497..aa30b46 100644
+index ec5e497..06ee28b 100644
 --- oai_db.sql
 +++ oai_db.sql
-@@ -101,6 +101,11 @@ CREATE TABLE `pdn` (
- LOCK TABLES `pdn` WRITE;
- /*!40000 ALTER TABLE `pdn` DISABLE KEYS */;
- INSERT INTO `pdn` VALUES (1,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(41,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'20834123456789',9,15,'DISABLED','ENABLED','LIPA-only'),(40,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'20810000001234',9,15,'DISABLED','ENABLED','LIPA-only'),(42,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'31002890832150',9,15,'DISABLED','ENABLED','LIPA-only'),(16,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(43,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'001010123456789',9,15,'DISABLED','ENABLED','LIPA-only'),(2,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(3,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(4,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(5,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(6,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(7,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(8,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(9,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(10,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(11,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(12,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(13,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(14,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(15,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(17,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(18,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(19,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(20,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(21,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(22,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001100',9,15,'DISABLED','ENABLED','LIPA-only'),(23,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001101',9,15,'DISABLED','ENABLED','LIPA-only'),(24,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001102',9,15,'DISABLED','ENABLED','LIPA-only'),(25,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001103',9,15,'DISABLED','ENABLED','LIPA-only'),(26,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001104',9,15,'DISABLED','ENABLED','LIPA-only'),(27,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001105',9,15,'DISABLED','ENABLED','LIPA-only'),(28,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001106',9,15,'DISABLED','ENABLED','LIPA-only'),(29,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001107',9,15,'DISABLED','ENABLED','LIPA-only'),(30,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001108',9,15,'DISABLED','ENABLED','LIPA-only'),(31,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001109',9,15,'DISABLED','ENABLED','LIPA-only'),(32,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001110',9,15,'DISABLED','ENABLED','LIPA-only'),(33,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001111',9,15,'DISABLED','ENABLED','LIPA-only'),(34,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001112',9,15,'DISABLED','ENABLED','LIPA-only'),(35,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001113',9,15,'DISABLED','ENABLED','LIPA-only'),(44,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001113',9,15,'DISABLED','ENABLED','LIPA-only'),(45,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001112',9,15,'DISABLED','ENABLED','LIPA-only'),(46,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001111',9,15,'DISABLED','ENABLED','LIPA-only'),(47,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(48,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000008',9,15,'DISABLED','ENABLED','LIPA-only'),(49,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000009',9,15,'DISABLED','ENABLED','LIPA-only'),(50,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000010',9,15,'DISABLED','ENABLED','LIPA-only'),(51,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000011',9,15,'DISABLED','ENABLED','LIPA-only'),(52,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000012',9,15,'DISABLED','ENABLED','LIPA-only'),(53,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000013',9,15,'DISABLED','ENABLED','LIPA-only'),(54,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000014',9,15,'DISABLED','ENABLED','LIPA-only'),(55,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000015',9,15,'DISABLED','ENABLED','LIPA-only'),(56,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001118',9,15,'DISABLED','ENABLED','LIPA-only'),(57,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001121',9,15,'DISABLED','ENABLED','LIPA-only'),(58,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001120',9,15,'DISABLED','ENABLED','LIPA-only'),(59,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001119',9,15,'DISABLED','ENABLED','LIPA-only');
-+INSERT INTO `pdn` VALUES (60,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'262990100001101',9,15,'DISABLED','ENABLED','LIPA-only');
-+INSERT INTO `pdn` VALUES (61,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'262990100016069',9,15,'DISABLED','ENABLED','LIPA-only');
-+INSERT INTO `pdn` VALUES (62,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'262990100000832',9,15,'DISABLED','ENABLED','LIPA-only');
-+
-+
- /*!40000 ALTER TABLE `pdn` ENABLE KEYS */;
- UNLOCK TABLES;
+@@ -1,166 +1,15 @@
+--- MySQL dump 10.13  Distrib 5.5.46, for debian-linux-gnu (x86_64)
++-- Subscriber database for the OAI 5G core network (minimal deployment).
+ --
+--- Host: localhost    Database: oai_db
+--- ------------------------------------------------------
+--- Server version	5.5.46-0ubuntu0.14.04.2
+-
+-/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+-/*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
+-/*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
+-/*!40101 SET NAMES utf8 */;
+-/*!40103 SET @OLD_TIME_ZONE=@@TIME_ZONE */;
+-/*!40103 SET TIME_ZONE='+00:00' */;
+-/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;
+-/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
+-/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
+-/*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
+-
+---
+--- Table structure for table `apn`
+---
+-
+-DROP TABLE IF EXISTS `apn`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+-CREATE TABLE `apn` (
+-  `id` int(11) NOT NULL AUTO_INCREMENT,
+-  `apn-name` varchar(60) NOT NULL,
+-  `pdn-type` enum('IPv4','IPv6','IPv4v6','IPv4_or_IPv6') NOT NULL,
+-  PRIMARY KEY (`id`),
+-  UNIQUE KEY `apn-name` (`apn-name`)
+-) ENGINE=InnoDB DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
+-
+---
+--- Dumping data for table `apn`
+---
+-
+-LOCK TABLES `apn` WRITE;
+-/*!40000 ALTER TABLE `apn` DISABLE KEYS */;
+-/*!40000 ALTER TABLE `apn` ENABLE KEYS */;
+-UNLOCK TABLES;
+-
+---
+--- Table structure for table `mmeidentity`
+---
+-
+-DROP TABLE IF EXISTS `mmeidentity`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+-CREATE TABLE `mmeidentity` (
+-  `idmmeidentity` int(11) NOT NULL AUTO_INCREMENT,
+-  `mmehost` varchar(255) DEFAULT NULL,
+-  `mmerealm` varchar(200) DEFAULT NULL,
+-  `UE-Reachability` tinyint(1) NOT NULL COMMENT 'Indicates whether the MME supports UE Reachability Notifcation',
+-  PRIMARY KEY (`idmmeidentity`)
+-) ENGINE=MyISAM AUTO_INCREMENT=46 DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
+-
+---
+--- Dumping data for table `mmeidentity`
+---
+-
+-LOCK TABLES `mmeidentity` WRITE;
+-/*!40000 ALTER TABLE `mmeidentity` DISABLE KEYS */;
+-INSERT INTO `mmeidentity` VALUES (2,'mme2.openair4G.eur','openair4G.eur',0),(1,'nano.openair4G.eur','openair4G.eur',0),(5,'abeille.openair4G.eur','openair4G.eur',0),(4,'yang.openair4G.eur','openair4G.eur',0),(3,'mme3.openair4G.eur','openair4G.eur',0),(6,'calisson.openair4G.eur','openair4G.eur',0);
+-/*!40000 ALTER TABLE `mmeidentity` ENABLE KEYS */;
+-UNLOCK TABLES;
+-
+---
+--- Table structure for table `pdn`
+---
+-
+-DROP TABLE IF EXISTS `pdn`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+-CREATE TABLE `pdn` (
+-  `id` int(11) NOT NULL AUTO_INCREMENT,
+-  `apn` varchar(60) NOT NULL,
+-  `pdn_type` enum('IPv4','IPv6','IPv4v6','IPv4_or_IPv6') NOT NULL DEFAULT 'IPv4',
+-  `pdn_ipv4` varchar(15) DEFAULT '0.0.0.0',
+-  `pdn_ipv6` varchar(45) CHARACTER SET latin1 COLLATE latin1_general_ci DEFAULT '0:0:0:0:0:0:0:0',
+-  `aggregate_ambr_ul` int(10) unsigned DEFAULT '50000000',
+-  `aggregate_ambr_dl` int(10) unsigned DEFAULT '100000000',
+-  `pgw_id` int(11) NOT NULL,
+-  `users_imsi` varchar(15) NOT NULL,
+-  `qci` tinyint(3) unsigned NOT NULL DEFAULT '9',
+-  `priority_level` tinyint(3) unsigned NOT NULL DEFAULT '15',
+-  `pre_emp_cap` enum('ENABLED','DISABLED') DEFAULT 'DISABLED',
+-  `pre_emp_vul` enum('ENABLED','DISABLED') DEFAULT 'DISABLED',
+-  `LIPA-Permissions` enum('LIPA-prohibited','LIPA-only','LIPA-conditional') NOT NULL DEFAULT 'LIPA-only',
+-  PRIMARY KEY (`id`,`pgw_id`,`users_imsi`),
+-  KEY `fk_pdn_pgw1_idx` (`pgw_id`),
+-  KEY `fk_pdn_users1_idx` (`users_imsi`)
+-) ENGINE=MyISAM AUTO_INCREMENT=60 DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
+-
+---
+--- Dumping data for table `pdn`
+---
+-
+-LOCK TABLES `pdn` WRITE;
+-/*!40000 ALTER TABLE `pdn` DISABLE KEYS */;
+-INSERT INTO `pdn` VALUES (1,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(41,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'20834123456789',9,15,'DISABLED','ENABLED','LIPA-only'),(40,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'20810000001234',9,15,'DISABLED','ENABLED','LIPA-only'),(42,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'31002890832150',9,15,'DISABLED','ENABLED','LIPA-only'),(16,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(43,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'001010123456789',9,15,'DISABLED','ENABLED','LIPA-only'),(2,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(3,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(4,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(5,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(6,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(7,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(8,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(9,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(10,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(11,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(12,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(13,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(14,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208940000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(15,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000001',9,15,'DISABLED','ENABLED','LIPA-only'),(17,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000003',9,15,'DISABLED','ENABLED','LIPA-only'),(18,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000004',9,15,'DISABLED','ENABLED','LIPA-only'),(19,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000005',9,15,'DISABLED','ENABLED','LIPA-only'),(20,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000006',9,15,'DISABLED','ENABLED','LIPA-only'),(21,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000007',9,15,'DISABLED','ENABLED','LIPA-only'),(22,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001100',9,15,'DISABLED','ENABLED','LIPA-only'),(23,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001101',9,15,'DISABLED','ENABLED','LIPA-only'),(24,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001102',9,15,'DISABLED','ENABLED','LIPA-only'),(25,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001103',9,15,'DISABLED','ENABLED','LIPA-only'),(26,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001104',9,15,'DISABLED','ENABLED','LIPA-only'),(27,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001105',9,15,'DISABLED','ENABLED','LIPA-only'),(28,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001106',9,15,'DISABLED','ENABLED','LIPA-only'),(29,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001107',9,15,'DISABLED','ENABLED','LIPA-only'),(30,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001108',9,15,'DISABLED','ENABLED','LIPA-only'),(31,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001109',9,15,'DISABLED','ENABLED','LIPA-only'),(32,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001110',9,15,'DISABLED','ENABLED','LIPA-only'),(33,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001111',9,15,'DISABLED','ENABLED','LIPA-only'),(34,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001112',9,15,'DISABLED','ENABLED','LIPA-only'),(35,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001113',9,15,'DISABLED','ENABLED','LIPA-only'),(44,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001113',9,15,'DISABLED','ENABLED','LIPA-only'),(45,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001112',9,15,'DISABLED','ENABLED','LIPA-only'),(46,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208930100001111',9,15,'DISABLED','ENABLED','LIPA-only'),(47,'operator','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000002',9,15,'DISABLED','ENABLED','LIPA-only'),(48,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000008',9,15,'DISABLED','ENABLED','LIPA-only'),(49,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000009',9,15,'DISABLED','ENABLED','LIPA-only'),(50,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000010',9,15,'DISABLED','ENABLED','LIPA-only'),(51,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000011',9,15,'DISABLED','ENABLED','LIPA-only'),(52,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000012',9,15,'DISABLED','ENABLED','LIPA-only'),(53,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000013',9,15,'DISABLED','ENABLED','LIPA-only'),(54,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000014',9,15,'DISABLED','ENABLED','LIPA-only'),(55,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208950000000015',9,15,'DISABLED','ENABLED','LIPA-only'),(56,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001118',9,15,'DISABLED','ENABLED','LIPA-only'),(57,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001121',9,15,'DISABLED','ENABLED','LIPA-only'),(58,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001120',9,15,'DISABLED','ENABLED','LIPA-only'),(59,'oai.ipv4','IPv4','0.0.0.0','0:0:0:0:0:0:0:0',50000000,100000000,3,'208920100001119',9,15,'DISABLED','ENABLED','LIPA-only');
+-/*!40000 ALTER TABLE `pdn` ENABLE KEYS */;
+-UNLOCK TABLES;
+-
+---
+--- Table structure for table `pgw`
+---
+-
+-DROP TABLE IF EXISTS `pgw`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+-CREATE TABLE `pgw` (
+-  `id` int(11) NOT NULL AUTO_INCREMENT,
+-  `ipv4` varchar(15) NOT NULL,
+-  `ipv6` varchar(39) NOT NULL,
+-  PRIMARY KEY (`id`),
+-  UNIQUE KEY `ipv4` (`ipv4`),
+-  UNIQUE KEY `ipv6` (`ipv6`)
+-) ENGINE=MyISAM AUTO_INCREMENT=4 DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
+-
++-- The AMF runs with its internal AUSF/UDM (enable_simple_scenario) and only
++-- reads the `users` table: `key`, `sqn`, `rand` and `OPc` are looked up by
++-- `imsi`. All other columns are kept for schema compatibility with OAI.
+ --
+--- Dumping data for table `pgw`
+---
+-
+-LOCK TABLES `pgw` WRITE;
+-/*!40000 ALTER TABLE `pgw` DISABLE KEYS */;
+-INSERT INTO `pgw` VALUES (1,'127.0.0.1','0:0:0:0:0:0:0:1'),(2,'192.168.56.101',''),(3,'10.0.0.2','0');
+-/*!40000 ALTER TABLE `pgw` ENABLE KEYS */;
+-UNLOCK TABLES;
+-
+---
+--- Table structure for table `terminal-info`
+---
+-
+-DROP TABLE IF EXISTS `terminal-info`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+-CREATE TABLE `terminal-info` (
+-  `imei` varchar(15) NOT NULL,
+-  `sv` varchar(2) NOT NULL,
+-  UNIQUE KEY `imei` (`imei`)
+-) ENGINE=InnoDB DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
++-- To register a new UE, add a row below. The IMSI must start with the PLMN
++-- of the network (MCC 262, MNC 99) and `key`/`OPc` must match the SIM.
  
-@@ -217,6 +222,12 @@ INSERT INTO `users` VALUES ('208950000000037','380561234567','55000000000001',NU
- INSERT INTO `users` VALUES ('208950000000038','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
- INSERT INTO `users` VALUES ('208950000000039','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
- INSERT INTO `users` VALUES ('208950000000040','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
-+
-+INSERT INTO `users` VALUES ('208920100001831','00000831','868371052647522',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+---
+--- Dumping data for table `terminal-info`
+---
+-
+-LOCK TABLES `terminal-info` WRITE;
+-/*!40000 ALTER TABLE `terminal-info` DISABLE KEYS */;
+-/*!40000 ALTER TABLE `terminal-info` ENABLE KEYS */;
+-UNLOCK TABLES;
+-
+---
+--- Table structure for table `users`
+---
++/*!40101 SET NAMES utf8 */;
+ 
+ DROP TABLE IF EXISTS `users`;
+-/*!40101 SET @saved_cs_client     = @@character_set_client */;
+-/*!40101 SET character_set_client = utf8 */;
+ CREATE TABLE `users` (
+   `imsi` varchar(15) NOT NULL COMMENT 'IMSI is the main reference key.',
+   `msisdn` varchar(46) DEFAULT NULL COMMENT 'The basic MSISDN of the UE (Presence of MSISDN is optional).',
+@@ -182,51 +31,11 @@ CREATE TABLE `users` (
+   PRIMARY KEY (`imsi`,`mmeidentity_idmmeidentity`),
+   KEY `fk_users_mmeidentity_idx1` (`mmeidentity_idmmeidentity`)
+ ) ENGINE=MyISAM DEFAULT CHARSET=latin1;
+-/*!40101 SET character_set_client = @saved_cs_client */;
+-
+---
+--- Dumping data for table `users`
+---
+ 
+ LOCK TABLES `users` WRITE;
+-/*!40000 ALTER TABLE `users` DISABLE KEYS */;
+-INSERT INTO `users` VALUES ('20834123456789','380561234567','35609204079300',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,'+�E��ų\0�,IH��H',0,0,00000000000000000096,'Px�X \Z1��x��','^��K�����FeU���'),('20810000001234','33611123456','35609204079299',NULL,'PURGED',120,40000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000281454575616225,'\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0','�4�s@���z��~�'),('31002890832150','33638060059','35611302209414',NULL,'PURGED',120,40000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012416,'`�F�݆��D��ϛ���','�4�s@���z��~�'),('001010123456789','33600101789','35609204079298',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'\0	\n\r',1,0,00000000000000000351,'\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0','L�*\\�����^��]� '),('208930000000001','33638030001','35609204079301',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208950000000002','33638050002','35609204079502',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000020471,'\0	\n\r','�4�s@���z��~�'),('208950000000003','33638050003','35609204079503',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012343,'\0	\n\r','�4�s@���z��~�'),('208950000000004','33638050004','35609204079504',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000005','33638050005','35609204079505',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000001','33638050001','35609204079501',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208950000000006','33638050006','35609204079506',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000007','33638050007','35609204079507',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208930000000002','33638030002','35609204079302',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208930000000003','33638030003','35609204079303',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208930000000004','33638030004','35609204079304',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208930000000005','33638030005','35609204079305',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208930000000006','33638030006','35609204079306',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208930000000007','33638030007','35609204079307',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000007','33638040007','35609204079407',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000006','33638040006','35609204079406',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000005','33638040005','35609204079405',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000004','33638040004','35609204079404',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000003','33638040003','35609204079403',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000002','33638040002','35609204079402',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208940000000001','33638040001','35609204079401',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'��wq��gzW�Ё��Z]','�4�s@���z��~�'),('208920100001100','33638020001','35609204079201',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001101','33638020001','35609204079201',NULL,'NOT_PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000281044204937234,'\0	\n\r','�$I6;��+f�k�u�|�'),('208920100001102','33638020002','35609204079202',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001103','33638020003','35609204079203',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001104','33638020004','35609204079204',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001105','33638020005','35609204079205',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001106','33638020006','35609204079206',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000000000000006103,'ebd07771ace8677a','�$I6;��+f�k�u�|�'),('208920100001107','33638020007','35609204079207',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001108','33638020008','35609204079208',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001109','33638020009','35609204079209',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208920100001110','33638020010','35609204079210',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208930100001111','33638030011','35609304079211',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208930100001112','33638030012','35609304079212',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006103,'ebd07771ace8677a','�4�s@���z��~�'),('208930100001113','33638030013','35609304079213',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000006263,'�SNܒ�Iv��e�6','�4�s@���z��~�'),('208950000000008','33638050008','35609204079508',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000009','33638050009','35609204079509',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000010','33638050010','35609204079510',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000011','33638050011','35609204079511',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000012','33638050012','35609204079512',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000013','33638050013','35609204079513',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000014','33638050014','35609204079514',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000012215,'56f0261d9d051063','�4�s@���z��~�'),('208950000000015','33638050015','35609204079515',NULL,'PURGED',120,50000000,100000000,47,0000000000,1,'��G?/�Д����	|hb',1,0,00000000000000000000,'3536663032363164','�4�s@���z��~�'),('208920100001118','33638020010','35609204079210',NULL,'NOT_PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000281044204934762,'~?03�u-%�ey�y�','�$I6;��+f�k�u�|�'),('208920100001121','33638020010','35609204079210',NULL,'NOT_PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000281044204935293,'&��@xg�]���\n��Vp','�$I6;��+f�k�u�|�'),('208920100001119','33638020010','35609204079210',NULL,'NOT_PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000281044204935293,'269482407867805d','�$I6;��+f�k�u�|�'),('208920100001120','33638020010','35609204079210',NULL,'NOT_PURGED',120,50000000,100000000,47,0000000000,1,'��k��p~Љu{�K�',1,0,00000281044204935293,'3236393438323430','�$I6;��+f�k�u�|�');
+-INSERT INTO `users` VALUES ('208990100001100','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001101','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001102','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001103','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001104','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001105','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001106','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001107','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001108','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001109','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001110','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001111','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001112','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001113','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001114','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208990100001115','1','55000000000000',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x40,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
+-INSERT INTO `users` VALUES ('208950000000031','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000032','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000033','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000034','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000035','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000036','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000037','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000038','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000039','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-INSERT INTO `users` VALUES ('208950000000040','380561234567','55000000000001',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0x0C0A34601D4F07677303652C0462535B,0,0,0x40,'ebd07771ace8677a',0x63bfa50ee6523365ff14c1f45f88737d);
+-/*!40000 ALTER TABLE `users` ENABLE KEYS */;
++-- Software UE (config/common/nrue.uicc.conf)
 +INSERT INTO `users` VALUES ('262990100000832','1','868371052647522',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x80,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
++-- Programmable SIM cards (see doc/source/setup/sim.rst)
 +INSERT INTO `users` VALUES ('262990100001101','1','868371052647522',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x80,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
 +INSERT INTO `users` VALUES ('262990100016069','1','868371052647522',NULL,'PURGED',50,40000000,100000000,47,0000000000,1,0xfec86ba6eb707ed08905757b1bb44b8f,0,0,0x80,'ebd07771ace8677a',0xc42449363bbad02b66d16bc975d77cc1);
-+
- /*!40000 ALTER TABLE `users` ENABLE KEYS */;
  UNLOCK TABLES;
- /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
+-/*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
+-
+-/*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
+-/*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
+-/*!40014 SET UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS */;
+-/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
+-/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
+-/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
+-/*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
+-
+--- Dump completed on 2016-06-28 11:41:40
+diff --git platforms/AGX Orin.sh platforms/AGX Orin.sh
+new file mode 100644
+index 0000000..0796010
+--- /dev/null
++++ platforms/AGX Orin.sh	
+@@ -0,0 +1,6 @@
++# Jetson AGX Orin (12 cores).
++# Launch defaults, sourced by scripts/prb_options.sh. Exported variables take
++# precedence. L1 and RU thread cores are set in gnb.sa.band78.<PRBs>prbs.conf.
++export SRK_PRBS="${SRK_PRBS:-24}"
++export SRK_THREAD_POOL="${SRK_THREAD_POOL:-6,7,8,9,10,11}"
++export SRK_UE_THREAD_POOL="${SRK_UE_THREAD_POOL:-4,5}"
+diff --git platforms/AGX Thor.sh platforms/AGX Thor.sh
+new file mode 100644
+index 0000000..7a4c1a9
+--- /dev/null
++++ platforms/AGX Thor.sh	
+@@ -0,0 +1,9 @@
++# Jetson AGX Thor (14 cores).
++# Launch defaults, sourced by scripts/prb_options.sh. Exported variables take
++# precedence. L1 and RU thread cores are set in gnb.sa.band78.<PRBs>prbs.conf.
++# 51 PRBs keep continuous B2xx TX at 30.72 MS/s to reduce USB load.
++export SRK_PRBS="${SRK_PRBS:-51}"
++export SRK_THREAD_POOL="${SRK_THREAD_POOL:-9,10,11,12,13}"
++export SRK_UE_THREAD_POOL="${SRK_UE_THREAD_POOL:-4,5}"
++# RU workers with a USRP, on the first cores of tp_cores (4-7).
++srk_ru_workers=4
+diff --git platforms/DGX Spark.sh platforms/DGX Spark.sh
+new file mode 100644
+index 0000000..52d259a
+--- /dev/null
++++ platforms/DGX Spark.sh	
+@@ -0,0 +1,18 @@
++# DGX Spark (20 cores in two L3 clusters: 0-9 and 10-19).
++# Launch defaults, sourced by scripts/prb_options.sh. Exported variables take
++# precedence. L1 and RU thread cores are set in gnb.sa.band78.<PRBs>prbs.conf.
++export SRK_PRBS="${SRK_PRBS:-106}"
++# Keep the gNB in cluster 0, sharing cores 5-7 with the RU workers.
++export SRK_THREAD_POOL="${SRK_THREAD_POOL:-5,6,7,8,9}"
++export SRK_UE_THREAD_POOL="${SRK_UE_THREAD_POOL:-2,3,4}"
++# RU workers with a USRP, on the first cores of tp_cores (4-7).
++srk_ru_workers=4
++# The USRP's USB thread shares the first RU worker core. Set to "" to leave
++# it unpinned.
++export SRK_USB_CPU="${SRK_USB_CPU-4}"
++
++# Host processes of the channel emulation demo.
++SRK_GUI_CPUS="${SRK_GUI_CPUS:-10-14}"
++SRK_RF_LAB_CPUS="${SRK_RF_LAB_CPUS:-0-3}"
++# GUI share of the MPS server it shares with the gNB (B210, 106 PRBs).
++srk_shared_mps_percent=30
+diff --git platforms/Orin Nano Super.sh platforms/Orin Nano Super.sh
+new file mode 100644
+index 0000000..7e3294f
+--- /dev/null
++++ platforms/Orin Nano Super.sh	
+@@ -0,0 +1,6 @@
++# Jetson Orin Nano Super (6 cores): the gNB and software UE share cores 2-5.
++# Launch defaults, sourced by scripts/prb_options.sh. Exported variables take
++# precedence. L1 and RU thread cores are set in gnb.sa.band78.<PRBs>prbs.conf.
++export SRK_PRBS="${SRK_PRBS:-24}"
++export SRK_THREAD_POOL="${SRK_THREAD_POOL:-2,3,4,5}"
++export SRK_UE_THREAD_POOL="${SRK_UE_THREAD_POOL:-2,3,4,5}"
 diff --git sys_config.yaml sys_config.yaml
-index 10fb5bc..adfe915 100644
+index 405080d..a1d281e 100644
 --- sys_config.yaml
 +++ sys_config.yaml
-@@ -54,13 +54,13 @@ nfs:
+@@ -35,13 +35,13 @@ nfs:
        interface_name: eth0
        port: 38412
    smf:
@@ -1499,16 +1724,15 @@ index 10fb5bc..adfe915 100644
        port: 8805
  
    upf:
-@@ -73,7 +73,7 @@ nfs:
+@@ -54,6 +54,7 @@ nfs:
        interface_name: eth0
        port: 2152
      n4:
--      interface_name: eth0
 +      host: 192.168.71.134  # UPF's N4 IP on public_net
+       interface_name: eth0
        port: 8805
      n6:
-       interface_name: eth1
-@@ -96,6 +96,7 @@ database:
+@@ -77,6 +78,7 @@ database:
  snssais:
    - &embb_slice1
      sst: 1
@@ -1516,7 +1740,7 @@ index 10fb5bc..adfe915 100644
  
  ############## NF-specific configuration
  amf:
-@@ -111,13 +112,13 @@ amf:
+@@ -92,13 +94,13 @@ amf:
    statistics_timer_interval: 20  # in seconds
    emergency_support: false
    served_guami_list:
@@ -1532,7 +1756,13 @@ index 10fb5bc..adfe915 100644
        mnc: 99
        tac: 0x0001
        nssai:
-@@ -137,19 +138,23 @@ smf:
+@@ -113,24 +115,28 @@ amf:
+     - "NEA2"
+ 
+ smf:
+-  ue_mtu: 1400
++  ue_mtu: 1500
+   support_features:
      use_local_subscription_info: yes # Use infos from local_subscription_info or from UDM
      use_local_pcc_rules: yes # Use infos from local_pcc_rules or from PCF
    upfs:
@@ -1558,7 +1788,7 @@ index 10fb5bc..adfe915 100644
      primary_ipv6: "2001:4860:4860::8888"
      secondary_ipv4: "8.8.8.8"
      secondary_ipv6: "2001:4860:4860::8888"
-@@ -175,7 +180,7 @@ upf:
+@@ -156,7 +162,7 @@ upf:
    support_features:
      enable_bpf_datapath: no    # If "on": BPF is used as datapath else simpleswitch is used, DEFAULT= off
      enable_snat: yes           # If "on": Source natting is done for UE, DEFAULT= off

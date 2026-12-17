@@ -18,7 +18,8 @@ function usage() {
     echo ""
     echo "Options:"
     echo "  --branch <branch|tag>  Clone a specific branch or tag from the UHD repository"
-    echo "                         (default: use the repository's default branch)"
+    echo "                         (default: v4.11.0.0)"
+    echo "  --ci                   Reinstall UHD and skip host udev configuration"
     exit 1
 }
 
@@ -52,7 +53,7 @@ FORCE=0
 CI=0
 VERBOSE=0
 DRYRUN=0
-BRANCH="v4.10.0.0"
+BRANCH="v4.11.0.0"
 
 # Parse command-line arguments
 while [[ $# -gt 0 ]]; do
@@ -95,9 +96,10 @@ fi
 execute sudo apt install -y \
     autoconf automake build-essential ccache cmake cpufrequtils \
     doxygen ethtool g++ git inetutils-tools libboost-all-dev \
+    libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc pkg-config \
     ${LIBNCURSES} libusb-1.0-0 libusb-1.0-0-dev \
     libusb-dev python3-dev python3-mako python3-numpy python3-requests \
-    python3-scipy python3-setuptools python3-ruamel.yaml ninja-build
+    python3-grpcio python3-scipy python3-setuptools python3-ruamel.yaml ninja-build
 
 # ensure target dir path exist
 execute mkdir -p "${base_dir}/ext/"

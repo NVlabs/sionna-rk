@@ -4,13 +4,28 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+set -euo pipefail
+
+# --ci skips host-only steps that are not available in CI containers
+CI=0
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --ci) CI=1 ;;
+    esac
+    shift
+done
+usrp_opt=""
+if [ "$CI" == "1" ]; then
+  usrp_opt="--ci"
+fi
+
 echo "This script requires elevated privileges."
 echo "It will ask for password on the first call to sudo."
 
 # install git, docker and a few build dependencies
 sudo apt update
 sudo apt dist-upgrade -y
-sudo apt install -y apt-utils coreutils git-core git cmake build-essential bc libssl-dev python3 python3-pip ninja-build ca-certificates curl pandoc
+sudo apt install -y apt-utils coreutils git-core git git-lfs cmake build-essential bc libssl-dev python3 python3-pip python3-venv ninja-build ca-certificates curl pandoc
 
 # Add Docker's official repository
 if [ ! -f /etc/apt/keyrings/docker.asc ]; then
@@ -47,30 +62,22 @@ fi
 sudo nvidia-ctk runtime configure --runtime=docker
 # docker daemon will be restarted in the next step
 
-# newer versions of docker require an extra daemon configuration
-append_docker_setting=0
-sudo mkdir -p /etc/systemd/system/docker.service.d
-if [ -f /etc/systemd/system/docker.service.d/override.conf ]; then
-  # file exists, check if we need to append
-  if grep -q "Environment=\"DOCKER_INSECURE_NO_IPTABLES_RAW=1\"" /etc/systemd/system/docker.service.d/override.conf; then
-    echo "Docker override '/etc/systemd/system/docker.service.d/override.conf' already exists and contains the required setting. Skipping..."
-  else
-    append_docker_setting=1
-  fi
+# Newer versions of docker require an extra daemon setting. Use a separate
+# drop-in to keep existing Docker overrides intact.
+dropin_dir=/etc/systemd/system/docker.service.d
+sudo mkdir -p "$dropin_dir"
+if grep -Fqs 'DOCKER_INSECURE_NO_IPTABLES_RAW=1' "$dropin_dir"/*.conf; then
+  echo "Docker already has DOCKER_INSECURE_NO_IPTABLES_RAW=1. Skipping..."
 else
-  append_docker_setting=1
+  printf '%s\n' '[Service]' 'Environment="DOCKER_INSECURE_NO_IPTABLES_RAW=1"' |
+    sudo tee "$dropin_dir/sionna-rk.conf" >/dev/null
 fi
 
-if [ "$append_docker_setting" == "1" ]; then
-  sudo tee /etc/systemd/system/docker.service.d/override.conf <<EOF
-[Service]
-Environment="DOCKER_INSECURE_NO_IPTABLES_RAW=1"
-EOF
+if [ "$CI" == "0" ]; then
+  echo "Reloading docker daemon..."
+  sudo systemctl daemon-reload
+  sudo systemctl restart docker
 fi
-
-echo "Reloading docker daemon..."
-sudo systemctl daemon-reload
-sudo systemctl restart docker
 
 # install tensorrt
 sudo apt install -y cuda-toolkit tensorrt nvtop
@@ -83,8 +90,8 @@ else
   echo 'alias trtexec=/usr/src/tensorrt/bin/trtexec' >> ~/.bash_aliases
 fi
 
-# install ZMQ required for channel emulator
-sudo apt install -y libzmq5 libczmq-dev libcjson1 libcjson-dev
+# The channel emulator's ZMQ tests compile OAI headers that require SIMDe.
+sudo apt install -y libzmq5 libczmq-dev libcjson1 libcjson-dev libsimde-dev
 
 # install python requirements for tutorials
 base_dir=$(realpath $(dirname "${BASH_SOURCE[0]}")/../)
@@ -92,13 +99,19 @@ pushd $base_dir
 python3 -m venv env
 source "${base_dir}/env/bin/activate"
 python -m pip install -r "${base_dir}/requirements.txt"
+# the TensorRT v11 plan builds need ModelOpt; fail here, not at the first plugin build
+if ! python -c "import modelopt.onnx.autocast"; then
+  echo "ERROR: ModelOpt is not importable in ${base_dir}/env. Install it with:"
+  echo "       ${base_dir}/env/bin/python -m pip install -r ${base_dir}/requirements.txt"
+  exit 1
+fi
 deactivate
 
 # install USRP drivers
-${base_dir}/scripts/install-usrp.sh
+${base_dir}/scripts/install-usrp.sh $usrp_opt
 
 # configure SRK_PLATFORM variable. Used to decide platform flags
-if [ -z "$SRK_PLATFORM" ]; then
+if [ -z "${SRK_PLATFORM:-}" ]; then
   export SRK_PLATFORM=$( ${base_dir}/scripts/detect_host.sh )
   echo "export SRK_PLATFORM=\"$SRK_PLATFORM\"" >> ~/.profile
   echo "SRK_PLATFORM set to $SRK_PLATFORM"
@@ -106,19 +119,5 @@ else
   echo "SRK_PLATFORM set to $SRK_PLATFORM, not changed."
 fi
 
-# configure default thread pools for platform in OAI
-if [ -z "$SRK_THREAD_POOL" ]; then
-  export SRK_THREAD_POOL="15,16,17,18,19"
-  echo "export SRK_THREAD_POOL=\"$SRK_THREAD_POOL\"" >> ~/.profile
-  echo "SRK_THREAD_POOL set to $SRK_THREAD_POOL"
-else
-  echo "SRK_THREAD_POOL set to $SRK_THREAD_POOL, not changed."
-fi
-
-if [ -z "$SRK_UE_THREAD_POOL" ]; then
-  export SRK_UE_THREAD_POOL="4,5"
-  echo "export SRK_UE_THREAD_POOL=\"$SRK_UE_THREAD_POOL\"" >> ~/.profile
-  echo "SRK_UE_THREAD_POOL set to $SRK_UE_THREAD_POOL"
-else
-  echo "SRK_UE_THREAD_POOL set to $SRK_UE_THREAD_POOL, not changed."
-fi
+echo "Startup reads PRBs and CPU defaults from config/common/platforms/$SRK_PLATFORM.sh."
+echo "Existing SRK_* exports take precedence. Check with ./scripts/start_system.sh b200 --dry-run."

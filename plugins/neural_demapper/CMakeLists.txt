@@ -3,10 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-# Support multiple CUDA architectures: Orin (sm_87), Thor (sm_110), DGX Spark (sm_121)
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(CMAKE_CUDA_ARCHITECTURES "87;110;121")
-endif()
 if (ENABLE_DGX_OPTIMIZATIONS)
     add_compile_definitions(ENABLE_DGX_OPTIMIZATIONS)
 endif ()
@@ -36,11 +32,6 @@ if (ENABLE_CUDA)
   add_library(demapper_trt MODULE ${PHY_DEMAPPER_TRT_RUNTIME_SRC}
     src/nr_demapper_trt.c
   )
-  if (ENABLE_DGX_OPTIMIZATIONS)
-    set_target_properties(demapper_trt PROPERTIES CUDA_ARCHITECTURES "120")
-  else ()
-    set_target_properties(demapper_trt PROPERTIES CUDA_ARCHITECTURES "87")
-  endif ()
   set_target_properties(demapper_trt PROPERTIES
     CUDA_SEPARABLE_COMPILATION ON
     CUDA_RESOLVE_DEVICE_SYMBOLS ON

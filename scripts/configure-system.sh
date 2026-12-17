@@ -6,7 +6,7 @@
 
 # functions
 function usage() {
-    echo "Usage: $0 [-h|--help] [--force-platform <platform>] [--verbose] [--dry-run]"
+    echo "Usage: $0 [-h|--help] [--force-platform <platform>] [--ci] [--verbose] [--dry-run]"
     echo "Platforms: agx-orin, agx-thor, orin-nano, dgx-spark"
     exit 1
 }
@@ -36,6 +36,7 @@ source_dir=$(realpath $(dirname "${BASH_SOURCE[0]}")/../)
 platform="unknown"
 family="unknown"
 model="unknown"
+ci_opt=""
 VERBOSE=0
 DRYRUN=0
 
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         -h|--help) usage ;;
         --force-platform) platform="$2" ; shift 2 ;;
+        --ci) ci_opt="--ci" ; shift ;;
         --verbose) VERBOSE=1 ; shift ;;
         --dry-run) DRYRUN=1 ; shift ;;
         *) shift ;; # ignore other arguments
@@ -65,25 +67,25 @@ echo "Family: $family"
 # select the script according to platform
 if [ "$platform" == "agx-orin" ] || ([ "$model" == "NVIDIA Jetson AGX Orin Developer Kit" ] && [ "$platform" == "unknown" ]); then
     echo "Configuring system as 'Jetson AGX Orin Developer Kit'"
-    execute "${source_dir}/scripts/configure-system.agx-orin.sh"
+    execute "bash '${source_dir}/scripts/configure-system.orin.sh' 'AGX Orin' ${ci_opt}"
     exit 0
 fi
 
 if [ "$platform" == "agx-thor" ] || ([ "$model" == "NVIDIA Jetson AGX Thor Developer Kit" ] && [ "$platform" == "unknown" ]); then
     echo "Configuring system as 'Jetson AGX Thor Developer Kit'"
-    execute "${source_dir}/scripts/configure-system.agx-thor.sh"
+    execute "${source_dir}/scripts/configure-system.agx-thor.sh ${ci_opt}"
     exit 0
 fi
 
 if [ "$platform" == "orin-nano" ] || ([ "$model" == "NVIDIA Jetson Orin Nano Engineering Reference Developer Kit Super" ] && [ "$platform" == "unknown" ]); then
     echo "Configuring system as 'Jetson Orin Nano Super Developer Kit'"
-    execute "${source_dir}/scripts/configure-system.orin-nano.sh"
+    execute "bash '${source_dir}/scripts/configure-system.orin.sh' 'Orin Nano Super' ${ci_opt}"
     exit 0
 fi
 
 if [ "$platform" == "dgx-spark" ] || ([ "$family" == "DGX Spark" ] && [ "$platform" == "unknown" ]); then
     echo "Configuring system as 'DGX Spark'"
-    execute "${source_dir}/scripts/configure-system.dgx-spark.sh"
+    execute "${source_dir}/scripts/configure-system.dgx-spark.sh ${ci_opt}"
     exit 0
 fi
 

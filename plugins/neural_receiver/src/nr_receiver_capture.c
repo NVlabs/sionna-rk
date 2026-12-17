@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 #include "openair1/PHY/TOOLS/tools_defs.h"
 #include "openair1/PHY/defs_gNB.h"
 #include "openair1/PHY/NR_REFSIG/dmrs_nr.h"
+#include "nr_receiver_defs.h"
 #include "PHY/sse_intrin.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -111,7 +112,7 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
                          frame_t frame,
                          NR_DL_FRAME_PARMS *frame_parms,
                          NR_gNB_PUSCH *pusch_vars,
-                         nfapi_nr_pusch_pdu_t *rel15_ul,
+                         const nfapi_nr_pusch_pdu_t *rel15_ul,
                          c16_t **rxFs,
                          c16_t **ul_chs,
                          int16_t *llr,
@@ -175,8 +176,8 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
   int nb_re_per_sym = NR_NB_SC_PER_RB * rel15_ul->rb_size;
   int nb_re = num_symbols * nb_re_per_sym;
 
-  int start_re = (frame_parms->first_carrier_offset + (rel15_ul->rb_start + rel15_ul->bwp_start) * NR_NB_SC_PER_RB) % frame_parms->ofdm_symbol_size;
-  int re_wrap_offset = frame_parms->ofdm_symbol_size;
+  // rxdataF is indexed by carrier subcarrier
+  int start_re = (rel15_ul->rb_start + rel15_ul->bwp_start) * NR_NB_SC_PER_RB;
 
   int32_t drms_symb_pos[12] = { 0 };
   uint32_t num_dmrs_symb_pos = 0;
@@ -211,10 +212,7 @@ int receiver_compute_llr(PHY_VARS_gNB *gNB,
     c16_t *rxF = (c16_t *)rxFs[0] + symbol * frame_parms->ofdm_symbol_size + soffset;
     c16_t *ul_ch_est = (c16_t *)pusch_vars->ul_ch_estimates[0 * 1 + 0] + dmrs_symbol * frame_parms->ofdm_symbol_size; // note: different addressing from inner_rx
 
-    //AssertFatal( start_re + nb_re_per_sym <= frame_parms->ofdm_symbol_size, "Start offset %d overlaps %d with %d REs\n", start_re, nb_re_per_sym, frame_parms->ofdm_symbol_size );
-    //rxF += start_re;
-
-    for(int i = 0, k = start_re; i < nb_re_per_sym; k = (k+1 < re_wrap_offset ? k+1 : 0), ++i)
+    for(int i = 0, k = start_re; i < nb_re_per_sym; ++k, ++i)
       fprintf( f_in, "%hd %hd %hd %hd\n", rxF[k].r, rxF[k].i, ul_ch_est[i].r, ul_ch_est[i].i );
   }
   fflush( f_in );

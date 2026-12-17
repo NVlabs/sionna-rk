@@ -7,6 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 #include "plugins/neural_demapper/src/nr_demapper_extern.h"
 #include "plugins/neural_receiver/src/nr_receiver_extern.h"
 #include "plugins/channel_emulation/common/channel_emulator.h"
+#include "plugins/rf_lab/src/chest_plugin.h"
 
 /**
  * @brief Initialise all plugins.
@@ -25,15 +26,5 @@ void worker_thread_plugin_init(void);
 
 // Check if channel emulation is loaded and initialized
 int is_channel_emulation_enabled(void);
-
-/**
- * @brief Read CIR data from the active source and update channel emulator sigma.
- *
- * Calls the active CIR source's read(), then pushes the current
- * sigma_scaling / sigma_max values to the channel emulator.
- *
- * @return Pointer to packed CIR data, or NULL if channel emulation is disabled.
- */
-const void *plugins_cir_read_and_apply(void);
 
 // END marker-plugins

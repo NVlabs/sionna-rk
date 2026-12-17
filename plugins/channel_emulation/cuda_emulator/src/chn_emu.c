@@ -65,7 +65,7 @@ void chn_emu_compute(RU_t *ru,
     }
 
     chn_emu_cuda_compute(data,
-                         fp->get_samples_per_slot(slot, fp),
+                         get_samples_per_slot(slot, fp),
                          fp->samples_per_frame,
                          samples_first_symbol,
                          samples_other_symbols,

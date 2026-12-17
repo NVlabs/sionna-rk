@@ -30,24 +30,27 @@ static uint32_t const MAX_BITS_PER_SYMBOL = 16;
 #endif
 // #define PRINT_TIMES
 
+// START marker-trt-context
+// per thread
 struct TRTContext {
-    cudaStream_t default_stream = 0;
-    IExecutionContext* trt = nullptr;
-    void* prealloc_memory = nullptr;
-    cudaGraph_t graph_opt = nullptr, graph_max = nullptr;
-    cudaGraphExec_t record_opt = nullptr, record_max = nullptr;
-    __half* input_buffer = nullptr;
-    __half* output_buffer = nullptr;
+    cudaStream_t default_stream = 0;     // asynchronous CUDA command stream
+    IExecutionContext* trt = nullptr;    // TensorRT execution context
+    void* prealloc_memory = nullptr;     // memory block for temporary per-inference data (TensorRT < 10)
+    cudaGraph_t graph_opt = nullptr, graph_max = nullptr;       // recorded CUDA graphs for the two batch sizes
+    cudaGraphExec_t record_opt = nullptr, record_max = nullptr; // ... and their executable instances
+    __half* input_buffer = nullptr;      // device-side network inputs after CUDA pre-processing
+    __half* output_buffer = nullptr;     // device-side network outputs before CUDA post-processing
 #ifdef PERSISTENT_DEVICE_MEMORY
-    int16_t* symbol_buffer= nullptr;
-    int16_t* magnitude_buffer = nullptr;
-    int16_t* llr_buffer = nullptr;
+    int16_t* symbol_buffer= nullptr;     // write-through buffer for symbols written by CPU and read by GPU
+    int16_t* magnitude_buffer = nullptr; // write-through buffer for magnitude estimates written by CPU and read by GPU
+    int16_t* llr_buffer = nullptr;       // host-cached buffer for LLRs written by GPU and read by CPU
 #endif
 
     // list of thread contexts for shutdown
     TRTContext* next_initialized_context = nullptr;
 };
 static __thread TRTContext* thread_context = nullptr;
+// END marker-trt-context
 static TRTContext* initialized_thread_contexts = nullptr;
 
 #ifdef PRINT_TIMES
@@ -91,6 +94,7 @@ extern "C" void trt_demapper_configure(char const* weight_file, int normalized_i
 
 TRTContext& trt_demapper_init_context(int make_stream);
 
+// START marker-trt-run
 void trt_demapper_run(TRTContext* context_, cudaStream_t stream, __half const* inputs, size_t numInputs, size_t numInputComponents, __half* outputs) {
     auto& context = context_ ? *context_ : trt_demapper_init_context(0);
     if (context_ && stream == 0)
@@ -114,6 +118,7 @@ void trt_demapper_run(TRTContext* context_, cudaStream_t stream, __half const* i
     }
     context.trt->enqueueV3(stream);
 }
+// END marker-trt-run
 
 #define TIMESTAMP_CLOCK_SOURCE CLOCK_MONOTONIC
 
@@ -126,6 +131,7 @@ extern "C" void trt_demapper_decode_block(TRTContext* context_, cudaStream_t str
     cudaGraph_t& graph = block_size == OPT_BLOCK_LEN ? context.graph_opt : context.graph_max;
     cudaGraphExec_t& graphCtx = block_size == OPT_BLOCK_LEN ? context.record_opt : context.record_max;
 
+    // START marker-copy-inputs
 #if defined(PERSISTENT_DEVICE_MEMORY) && defined(USE_UNIFIED_MEMORY)
     struct timespec ts_begin, ts_end;
     unsigned long long time_ns;
@@ -150,7 +156,9 @@ extern "C" void trt_demapper_decode_block(TRTContext* context_, cudaStream_t str
     cudaMemcpyAsync((void*) mapped_symbols, in_symbols, sizeof(*in_symbols) * 2 * num_symbols, cudaMemcpyHostToDevice, stream);
     cudaMemcpyAsync((void*) mapped_mags, in_mags, sizeof(*in_mags) * 2 * num_symbols, cudaMemcpyHostToDevice, stream);
 #endif
+    // END marker-copy-inputs
 
+    // START marker-graph-capture
     // graph capture
     if (!graph) {
         bool recording = false;
@@ -199,7 +207,9 @@ extern "C" void trt_demapper_decode_block(TRTContext* context_, cudaStream_t str
         cudaGraphLaunch(graphCtx, stream);
     }
 #endif
+    // END marker-graph-capture
 
+    // START marker-copy-outputs
 #if defined(PERSISTENT_DEVICE_MEMORY) && !defined(USE_UNIFIED_MEMORY)
     cudaMemcpyAsync(outputs, mapped_outputs, sizeof(*outputs) * num_bits_per_symbol * num_symbols, cudaMemcpyDeviceToHost, stream);
 #endif
@@ -217,6 +227,7 @@ extern "C" void trt_demapper_decode_block(TRTContext* context_, cudaStream_t str
     }
 #endif
 #endif
+    // END marker-copy-outputs
 }
 
 extern "C" void trt_demapper_decode(TRTContext* context_, cudaStream_t stream, int16_t const* in_symbols, int16_t const* in_mags, size_t num_symbols,
@@ -316,6 +327,7 @@ extern "C" void trt_demapper_decode(TRTContext* context_, cudaStream_t stream, i
 #endif
 }
 
+// START marker-init-context
 TRTContext& trt_demapper_init_context(int make_stream) {
     if (!thread_context)
         thread_context = new TRTContext();
@@ -360,6 +372,7 @@ TRTContext& trt_demapper_init_context(int make_stream) {
     DEVICE_IO_ALLOC((void**) &context.llr_buffer, sizeof(*context.llr_buffer) * MAX_BITS_PER_SYMBOL * MAX_BLOCK_LEN, cudaHostAllocMapped);
   #undef DEVICE_IO_ALLOC
 #endif
+// END marker-init-context
 
 // START marker-record-graph
 #ifdef USE_GRAPHS
@@ -404,6 +417,7 @@ std::vector<char> readModelFromFile(char const* filepath) {
 
 extern "C" void trt_demapper_shutdown();
 
+// START marker-trt-init
 extern "C" TRTContext* trt_demapper_init(int make_stream) {
     if (runtime)  // lazy, global
         return &trt_demapper_init_context(make_stream);
@@ -443,6 +457,7 @@ extern "C" TRTContext* trt_demapper_init(int make_stream) {
 
     return &trt_demapper_init_context(make_stream);
 }
+// END marker-trt-init
 
 extern "C" void trt_demapper_shutdown() {
     TRTContext* active_context = nullptr;

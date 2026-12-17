@@ -283,6 +283,20 @@ def test_init_missing_file(compiled_cir_file):
         assert result != 0, "Init should fail with missing folder/files"
 
 
+@pytest.mark.parametrize("num_cirs", [0, NUM_SYMBOLS_PER_SLOT - 1])
+def test_init_rejects_empty_slot_bank(compiled_cir_file, num_cirs):
+    """Init must reject inputs that cannot provide one complete slot."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        folder_path = os.path.join(tmpdir, "incomplete_cir_folder")
+        create_test_cir_files(
+            folder_path, NUM_TAPS, num_cirs, SIGMA_SCALING, SIGMA_MAX
+        )
+
+        result = compiled_cir_file.init(folder_path, NUM_SYMBOLS_PER_SLOT)
+
+        assert result != 0
+
+
 def test_different_tap_counts(compiled_cir_file):
     """Test with different numbers of taps."""
     test_tap_counts = [1, 5, 20, 50]

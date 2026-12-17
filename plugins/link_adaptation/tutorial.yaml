@@ -17,3 +17,5 @@ tests:
   integration:
     enabled: true
     command: ./tests/integration/run_integration.sh
+    # one gNB/UE restart and 10 s of traffic per variant (~65 s each)
+    timeout: 600

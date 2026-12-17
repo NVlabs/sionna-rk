@@ -17,6 +17,7 @@
 #
 import os
 import sys
+from pathlib import Path
 sys.path.insert(0, os.path.abspath('../..'))
 
 import sphinx_rtd_theme
@@ -24,11 +25,9 @@ import sphinx_rtd_theme
 # -- Project information -----------------------------------------------------
 
 project = "NVIDIA Sionna Research Kit"
-copyright = "2025 NVIDIA CORPORATION"
+copyright = "2025-2026 NVIDIA CORPORATION"
 
-# Read version number from sionna.__init__
-from importlib.machinery import SourceFileLoader
-release = "0.1"
+release = (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
 
 # -- General configuration ---------------------------------------------------
 
@@ -117,3 +116,33 @@ nbsphinx.DISPLAY_DATA_PRIORITY_HTML = tuple(
 )
 # Avoid duplicate display of widgets, see: https://github.com/spatialaudio/nbsphinx/issues/378#issuecomment-573599835
 nbsphinx_widgets_path = ''
+
+from docutils import nodes
+from sphinx.transforms.post_transforms import SphinxPostTransform
+
+
+class NotebookAdmonitions(SphinxPostTransform):
+    """Render <div class="alert alert-info|warning"> boxes of notebooks like the
+    note and warning directives of the rst pages.
+
+    In the notebook, the box starts with "**Note:**" or "**Warning:**" as it has
+    no title there; here, the title comes from Sphinx and the lead-in is dropped.
+    """
+    default_priority = 5
+
+    def run(self):
+        for box in list(self.document.findall(nbsphinx.AdmonitionNode)):
+            kind = nodes.warning if "warning" in box["classes"] else nodes.note
+            first = box.children[0] if box.children else None
+            if isinstance(first, nodes.paragraph) and first.children and isinstance(first[0], nodes.strong) \
+                    and first[0].astext().rstrip(":").lower() == kind.__name__:
+                first.remove(first[0])
+                if first.children and isinstance(first[0], nodes.Text):
+                    first.replace(first[0], nodes.Text(first[0].astext().lstrip()))
+                if not first.astext().strip():
+                    box.remove(first)
+            box.replace_self(kind("", *box.children))
+
+
+def setup(app):
+    app.add_post_transform(NotebookAdmonitions)
